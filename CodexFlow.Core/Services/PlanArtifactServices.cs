@@ -231,7 +231,16 @@ public sealed class DefaultPlanApprovalService(IPlanArtifactStore store) : IPlan
     public Task<PlanArtifact> ApproveAsync(string planArtifactId, string userId, string? feedback, CancellationToken cancellationToken)
         => ApproveAsync(planArtifactId, userId, feedback, ct: cancellationToken);
 
-    public async Task<PlanArtifact> ApproveAsync(string planArtifactId, string userId, string? feedback = null, bool acceptExistingDependencyDebt = false, CancellationToken ct = default)
+    public Task<PlanArtifact> ApproveAsync(string planArtifactId, string userId, string? feedback = null, bool acceptExistingDependencyDebt = false, CancellationToken ct = default)
+        => ApproveCoreAsync(planArtifactId, userId, feedback, acceptExistingDependencyDebt, false, ct);
+
+    public Task<PlanArtifact> ApproveWithDependencyRemediationAsync(
+        string planArtifactId, string userId, string? feedback, bool acceptExistingDependencyDebt, CancellationToken ct)
+        => ApproveCoreAsync(planArtifactId, userId, feedback, acceptExistingDependencyDebt, true, ct);
+
+    private async Task<PlanArtifact> ApproveCoreAsync(
+        string planArtifactId, string userId, string? feedback, bool acceptExistingDependencyDebt,
+        bool allowCompatibleDependencyRemediation, CancellationToken ct)
     {
         var artifact = await LoadAsync(planArtifactId, ct).ConfigureAwait(false);
         if (artifact.Status != PlanArtifactStatus.ReadyForApproval)
@@ -248,7 +257,8 @@ public sealed class DefaultPlanApprovalService(IPlanArtifactStore store) : IPlan
             Feedback = feedback,
             ApprovedMarkdownHash = approvedHash,
             ApprovedPlanVersion = artifact.Version,
-            AcceptsExistingDependencyDebt = acceptExistingDependencyDebt
+            AcceptsExistingDependencyDebt = acceptExistingDependencyDebt,
+            AllowsCompatibleDependencyRemediation = allowCompatibleDependencyRemediation
         };
         artifact.Projection = null;
         await store.SaveAsync(artifact, ct).ConfigureAwait(false);

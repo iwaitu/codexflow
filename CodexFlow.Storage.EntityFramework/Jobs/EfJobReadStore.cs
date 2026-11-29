@@ -29,7 +29,8 @@ public sealed class EfJobReadStore(IJobDbContext db) : IJobReadStore
     public async Task<IReadOnlyList<JobViewSnapshot>> ReadSessionViewsAsync(
         string sessionId, CancellationToken ct = default)
         => await db.BackgroundJobs.AsNoTracking().Where(j => j.SessionId == sessionId)
-            .OrderByDescending(j => j.CreatedAtUtc).Select(JobView).ToListAsync(ct).ConfigureAwait(false);
+            .OrderByDescending(j => j.CreatedAtUtc).ThenByDescending(j => j.JobId)
+            .Select(JobView).ToListAsync(ct).ConfigureAwait(false);
 
     public async Task<IReadOnlyList<string?>> ReadCompletedResultPayloadsAsync(
         string sessionId, string excludingJobId, CancellationToken ct)

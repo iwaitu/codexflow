@@ -90,9 +90,18 @@ namespace CodexFlow.Services.Background
         {
             _logger.LogInformation("Projecting event {EventType} for Job {JobId} (Seq: {Seq})", ev.EventType, ev.JobId, ev.Seq);
 
-            if (string.Equals(ev.EventType, "PlanningSummary", StringComparison.Ordinal))
+            if (ev.EventType is "PlanningSummary" or ArtifactVerificationRecord.RemediationDeferredEventType)
             {
                 await ProjectToEventLogAsync(ev, ct);
+                return;
+            }
+
+            if (ev.EventType == ArtifactVerificationRecord.EventType)
+            {
+                await ProjectToEventLogAsync(ev, ct);
+                await using var scope = _serviceProvider.CreateAsyncScope();
+                if (scope.ServiceProvider.GetService<ArtifactDependencyRemediationJobs>() is { } repairs)
+                    await repairs.OnVerificationRecordedAsync(ev, ct).ConfigureAwait(false);
                 return;
             }
 
@@ -100,6 +109,26 @@ namespace CodexFlow.Services.Background
 
             // 1. Sink to the job event log (History)
             await ProjectToEventLogAsync(ev, ct);
+
+            if (ev.EventType == "JobCompleted" && jobSnapshot?.JobType == ArtifactDependencyRemediationJobs.RepairType &&
+                ev.JobId is { } repairJobId)
+            {
+                await using var scope = _serviceProvider.CreateAsyncScope();
+                if (scope.ServiceProvider.GetService<ArtifactDependencyRemediationJobs>() is { } repairs)
+                    await repairs.OnRepairCompletedAsync(repairJobId, ct).ConfigureAwait(false);
+            }
+
+            if (jobSnapshot is not null && ArtifactDependencyRemediationJobs.IsRemediationJob(jobSnapshot.JobType) &&
+                ev.SessionId is { Length: > 0 } sessionId)
+            {
+                await using var scope = _serviceProvider.CreateAsyncScope();
+                if (scope.ServiceProvider.GetService<Core.Gateway.ICodexGateway>() is { } gateway)
+                    await gateway.PublishEventAsync(sessionId, new Core.Gateway.GatewaySseEvent
+                    {
+                        Type = Core.Gateway.GatewaySseEventType.SystemMessage,
+                        Payload = new Dictionary<string, object?> { ["noticeType"] = "artifact_remediation", ["content"] = string.Empty }
+                    }, ct).ConfigureAwait(false);
+            }
 
             // 2. Sink to Redis (Hot View)
             await ProjectToRedisAsync(ev, jobSnapshot, ct);

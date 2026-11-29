@@ -212,8 +212,14 @@ public sealed class P3FilesSnapshotContractsAndHostingTests : IDisposable
                 {
                     JobId = "job-1",
                     JobType = "ForgeWorker",
-                    Status = "Succeeded",
-                    Summary = "Completed without isolated verification"
+                    Status = "Completed",
+                    Summary = "Worker completed",
+                    ArtifactVerification = new BackgroundJobArtifactVerificationDto
+                    {
+                        Status = "Failed",
+                        FailureCode = "SecurityGateNotPassed",
+                        Summary = "Dependency audit failed"
+                    }
                 }
             ]);
 
@@ -234,6 +240,7 @@ public sealed class P3FilesSnapshotContractsAndHostingTests : IDisposable
             var chat = scope.ServiceProvider.GetRequiredService<IChatService>();
             convId = await chat.CreateConversationInSession(LocalUser.Id, sessionId, name: "Main Thread", type: CodexFlow.Domain.Chat.ConversationThreadType.Master);
             await chat.AddMessage(LocalUser.Id, convId, "hello", "world", 10, "codex-v2", thinkingContent: "thoughts");
+            await chat.AddNotificationMessage(LocalUser.Id, convId, "Dependency audit failed", "notification", null);
         }
 
         // Publish an event to advance channel seq & epoch
@@ -261,11 +268,14 @@ public sealed class P3FilesSnapshotContractsAndHostingTests : IDisposable
         Assert.True(snapshot.AsOfEventId >= 1);
         Assert.False(string.IsNullOrWhiteSpace(snapshot.ChannelEpoch));
         Assert.Equal(convId, snapshot.ActiveConversationId);
-        Assert.Equal(2, snapshot.Messages.Count); // user + assistant
+        Assert.Equal(3, snapshot.Messages.Count);
+        Assert.Contains(snapshot.Messages, message => message.Role == "system" && message.Content == "Dependency audit failed");
         Assert.Equal("snap-plan", snapshot.CurrentPlan!.PlanArtifactId);
         Assert.Equal("2", snapshot.CurrentPlan.Version);
         var job = Assert.Single(snapshot.Jobs);
         Assert.Equal("job-1", job.JobId);
+        Assert.Equal("Completed", job.Status);
+        Assert.Equal("SecurityGateNotPassed", job.ArtifactVerification?.FailureCode);
     }
 
     [Fact]

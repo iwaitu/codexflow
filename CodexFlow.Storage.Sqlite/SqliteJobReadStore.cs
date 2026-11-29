@@ -37,7 +37,7 @@ public sealed class SqliteJobReadStore(SqliteConnectionFactory connections) : IJ
         ct.ThrowIfCancellationRequested();
         await using var connection = connections.Open();
         await using var command = connection.CreateCommand();
-        command.CommandText = ViewSql + " WHERE j.SessionId = $session ORDER BY j.CreatedAtUtc DESC";
+        command.CommandText = ViewSql + " WHERE j.SessionId = $session ORDER BY j.CreatedAtUtc DESC, j.JobId DESC";
         command.Parameters.AddWithValue("$session", sessionId);
         await using var reader = await command.ExecuteReaderAsync(ct).ConfigureAwait(false);
         var rows = new List<JobViewSnapshot>();

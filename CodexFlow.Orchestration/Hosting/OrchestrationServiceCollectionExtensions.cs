@@ -247,6 +247,7 @@ public static class OrchestrationServiceCollectionExtensions
         services.AddScoped<CodexFlow.Services.Verification.IProjectVerifier, CodexFlow.Services.Verification.NodeProjectVerifier>();
         services.AddScoped<CodexFlow.Services.Verification.IProjectVerifier, CodexFlow.Services.Verification.PythonProjectVerifier>();
         services.AddScoped<IForgeArtifactVerificationService, ForgeArtifactVerificationService>();
+        services.AddScoped<ArtifactDependencyRemediationJobs>();
         services.AddScoped<IBackgroundJobService, BackgroundJobService>();
         services.AddSingleton<CodexFlow.Core.Execution.Approval.IBackgroundJobApprovalResumer, BackgroundJobApprovalResumer>();
         services.AddScoped<IPlanTaskDispatchService, PlanTaskDispatchService>();

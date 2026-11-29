@@ -185,6 +185,8 @@ public sealed class GatewayGuardedPlanTool : ICodexTool
 
     private Dictionary<string, object?> Pin(Dictionary<string, object?> arguments, PlanApprovalIdentity? identity)
     {
+        var approval = GatewayStructuredActions.TryGet(_message, out var structured) &&
+                       structured is { Kind: GatewayStructuredActionKind.Approve } ? structured : null;
         var pinned = new Dictionary<string, object?>(arguments, StringComparer.Ordinal)
         {
             // Never trust model-supplied session/user ids (runtime tool path passes raw model arguments).
@@ -192,8 +194,9 @@ public sealed class GatewayGuardedPlanTool : ICodexTool
             ["user_id"] = _message.UserId ?? string.Empty,
             // Accepting existing dependency debt is the user's decision on the approval screen, never the model's: whatever the
             // model passed is replaced by what the authenticated structured action carried (false when there is none).
-            [ApprovalArguments.AcceptExistingDependencyDebt] =
-                GatewayStructuredActions.TryGet(_message, out var structured) && structured is { Kind: GatewayStructuredActionKind.Approve, AcceptExistingDependencyDebt: true }
+            [ApprovalArguments.AcceptExistingDependencyDebt] = approval?.AcceptExistingDependencyDebt == true,
+            [ApprovalArguments.AllowCompatibleDependencyRemediation] =
+                approval?.AllowCompatibleDependencyRemediation == true ? ApprovalArguments.CompatibleDependencyRemediationConsent : null
         };
         if (identity != null && identity.PlanArtifactId != "session-plan")
         {

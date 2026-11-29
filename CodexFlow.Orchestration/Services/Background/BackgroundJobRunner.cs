@@ -320,6 +320,8 @@ namespace CodexFlow.Services.Background
                         "ForgeWorker" => await ExecuteForgeWorkerAsync(execScope.ServiceProvider, job, workerToken),
                         "PlanWorker" => await ExecuteReadOnlyWorkerAsync(execScope.ServiceProvider, job, WorkerType.Plan, workerToken),
                         "VerifyWorker" => await ExecuteVerifyWorkerAsync(execScope.ServiceProvider, job, workerToken),
+                        ArtifactDependencyRemediationJobs.RepairType => await ArtifactDependencyRepairExecutor.ExecuteAsync(execScope.ServiceProvider, job, workerToken),
+                        ArtifactDependencyRemediationJobs.ReverifyType => await ArtifactDependencyRepairExecutor.ReverifyAsync(execScope.ServiceProvider, job, workerToken),
                         "MockSimpleTask" => await RunMockSimpleTaskAsync(job, workerToken),
                         _ => await ExecuteUnhandledJobTypeAsync(execScope.ServiceProvider, job, workerToken)
                     };

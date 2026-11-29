@@ -4926,13 +4926,25 @@ export type components = {
             /** Format: int32 */
             version: number | string;
         };
+        BackgroundJobArtifactVerificationDto: {
+            /** Format: date-time */
+            completedAtUtc?: string;
+            failureCode?: null | string;
+            reasonCode?: null | string;
+            status?: string;
+            summary?: string;
+        };
         BackgroundJobDto: {
+            artifactVerification?: null | components["schemas"]["BackgroundJobArtifactVerificationDto"];
             failure?: null | components["schemas"]["BackgroundJobFailureDto"];
             jobId?: string;
             jobType?: string;
             latestMessage?: null | string;
             /** Format: int64 */
             latestSeq?: number | string;
+            planArtifactId?: null | string;
+            planHash?: null | string;
+            planVersion?: null | string;
             /** Format: double */
             progress?: number | string;
             recoveryNeeded?: boolean;
@@ -5643,6 +5655,7 @@ export type components = {
         GatewayStructuredActionRequest: {
             acceptExistingDependencyDebt?: null | boolean;
             action?: string;
+            allowCompatibleDependencyRemediation?: null | boolean;
             approveDependencyUpgrades?: null | string[];
             idempotencyKey?: null | string;
             planArtifactId?: null | string;

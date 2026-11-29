@@ -69,7 +69,8 @@ internal static class ForgeArtifactManifestFactory
         if (string.IsNullOrWhiteSpace(json)) return null;
         try
         {
-            var manifest = JObject.Parse(json)["artifactManifest"];
+            using var reader = new JsonTextReader(new StringReader(json)) { DateParseHandling = DateParseHandling.None };
+            var manifest = JObject.Load(reader)["artifactManifest"];
             return manifest is null ? null : System.Text.Json.JsonSerializer.Deserialize(
                 manifest.ToString(Formatting.None), OrchestrationSnapshotJsonContext.LegacyManifest.ForgeArtifactManifest);
         }

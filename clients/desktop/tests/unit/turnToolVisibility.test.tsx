@@ -62,6 +62,27 @@ describe('turn tool visibility lifecycle', () => {
     usePreferencesStore.getState().resetForTests();
   });
 
+  it('routes a saved artifact verification notice to its conversation and deduplicates it on replay', () => {
+    const store = useAppStore.getState();
+    useAppStore.setState({ messages: [], asOfEventId: 0 });
+    store.setActiveConversation('worker-conversation');
+    const data = {
+      noticeType: 'artifact_verification',
+      content: '作业已执行完成，依赖审计未通过。',
+      conversationId: 'main-conversation',
+      messageId: 'verification-message_n',
+    };
+    store.applySseEvent({ id: 1, event: 'system_message', data });
+    expect(useAppStore.getState().messages).toHaveLength(0);
+
+    store.setActiveConversation('main-conversation');
+    store.applySseEvent({ id: 2, event: 'system_message', data });
+    store.applySseEvent({ id: 3, event: 'system_message', data });
+    expect(useAppStore.getState().messages).toEqual([
+      expect.objectContaining({ id: data.messageId, role: 'system', content: data.content }),
+    ]);
+  });
+
   it('tracks tool calls while turn is running and clears them on SSE done', () => {
     const store = useAppStore.getState();
 
