@@ -3,8 +3,12 @@
 // If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using CodexFlow.Contracts;
+using CodexFlow.Core.Execution;
 using CodexFlow.Core.Services;
+using CodexFlow.Services.ArtifactAudit;
+using CodexFlow.Services.ArtifactAudit.Ecosystems;
 using CodexFlow.Services.Background;
+using Moq;
 using Xunit;
 
 namespace CodexFlow.Core.Tests.Agents;
@@ -178,6 +182,32 @@ public sealed class ArtifactQualityGateTests
             commands[0] = commands[0] with { Arguments = ["npm", "install"] };
             Assert.False(ArtifactQualityGate.Passes(node, "session", "job"));
         }
+    }
+
+    [Fact]
+    public async Task PassingNpmAuditReportsScannerAndSnapshotVersions()
+    {
+        var ecosystem = new Mock<ILockfileEcosystem>();
+        ecosystem.SetupGet(item => item.OsvEcosystem).Returns("npm");
+        ecosystem.SetupGet(item => item.ToolName).Returns("osv-npm-offline");
+        ecosystem.SetupGet(item => item.Comparer).Returns(SemVerComparer.Instance);
+        ecosystem.Setup(item => item.ReadAsync(It.IsAny<IIsolatedExecutionSession>(), It.IsAny<SnapshotInventory>(),
+                It.IsAny<CancellationToken>())).ReturnsAsync(new LockfileRead(
+                [new LockedPackage("picocolors", "1.1.1", false, "package-lock.json")], [], null));
+        var data = new Mock<IOsvSnapshotProvider>();
+        var now = DateTimeOffset.UtcNow;
+        data.Setup(item => item.GetSnapshotAsync("npm", It.IsAny<CancellationToken>())).ReturnsAsync(
+            new OsvSnapshotResult(AdvisoryStatus.Ok, new OsvSnapshot("npm", "fixture-snapshot", now, now,
+                new Dictionary<string, IReadOnlyList<OsvAdvisory>> { ["fixture-only"] = [] }), "ok"));
+        var options = new ArtifactAuditOptions();
+        options.Advisory.MinimumPackageEntries = 1;
+        var scanner = new LockfileDependencyScanner(ecosystem.Object, options, data.Object, TimeProvider.System);
+        var result = await scanner.ScanAsync(Mock.Of<IIsolatedExecutionSession>(),
+            new SnapshotInventory([], [], ["package-lock.json"], [], [], []), CancellationToken.None);
+
+        Assert.Equal(ArtifactAuditState.Pass, result.State);
+        Assert.Equal(ArtifactAuditService.PolicyVersion, result.ToolVersion);
+        Assert.Equal("fixture-snapshot", result.DataVersion);
     }
 
     [Fact]
