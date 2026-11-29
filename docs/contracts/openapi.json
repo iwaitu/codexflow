@@ -6820,6 +6820,33 @@
           }
         }
       },
+      "BackgroundJobArtifactVerificationDto": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "failureCode": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "reasonCode": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "summary": {
+            "type": "string"
+          },
+          "completedAtUtc": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "BackgroundJobDto": {
         "type": "object",
         "properties": {
@@ -6833,6 +6860,24 @@
             ]
           },
           "taskId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "planArtifactId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "planVersion": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "planHash": {
             "type": [
               "null",
               "string"
@@ -6925,6 +6970,16 @@
               },
               {
                 "$ref": "#/components/schemas/BackgroundJobVerificationDto"
+              }
+            ]
+          },
+          "artifactVerification": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/BackgroundJobArtifactVerificationDto"
               }
             ]
           },
@@ -9907,6 +9962,12 @@
             ]
           },
           "acceptExistingDependencyDebt": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "allowCompatibleDependencyRemediation": {
             "type": [
               "null",
               "boolean"

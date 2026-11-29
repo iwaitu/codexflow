@@ -51,12 +51,26 @@ internal static class ForgeArtifactManifestFactory
         return manifest;
     }
 
+    internal static bool HasUncommittedResult(JObject? result)
+    {
+        if (result?["changedFiles"] is not JArray { Count: > 0 } ||
+            result["artifactManifest"] is not JObject manifest)
+        {
+            return false;
+        }
+
+        var head = manifest.GetValue("HeadCommit", StringComparison.OrdinalIgnoreCase)?.Value<string>();
+        var baseline = manifest.GetValue("BaseCommit", StringComparison.OrdinalIgnoreCase)?.Value<string>();
+        return !string.IsNullOrEmpty(head) && string.Equals(head, baseline, StringComparison.OrdinalIgnoreCase);
+    }
+
     internal static ForgeArtifactManifest? ParseManifest(string? json)
     {
         if (string.IsNullOrWhiteSpace(json)) return null;
         try
         {
-            var manifest = JObject.Parse(json)["artifactManifest"];
+            using var reader = new JsonTextReader(new StringReader(json)) { DateParseHandling = DateParseHandling.None };
+            var manifest = JObject.Load(reader)["artifactManifest"];
             return manifest is null ? null : System.Text.Json.JsonSerializer.Deserialize(
                 manifest.ToString(Formatting.None), OrchestrationSnapshotJsonContext.LegacyManifest.ForgeArtifactManifest);
         }

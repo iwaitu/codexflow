@@ -482,7 +482,11 @@ public sealed class ApprovePlanTool(
             var userId = PlanArtifactToolSupport.ReadString(arguments, "user_id") ?? string.Empty;
             var feedback = PlanArtifactToolSupport.ReadString(arguments, "feedback");
             var acceptDebt = PlanArtifactToolSupport.ReadBool(arguments, ApprovalArguments.AcceptExistingDependencyDebt);
-            artifact = await approvalService.ApproveAsync(artifact.Id, userId, feedback, acceptDebt, ct).ConfigureAwait(false);
+            var allowRepair = arguments.TryGetValue(ApprovalArguments.AllowCompatibleDependencyRemediation, out var consent) &&
+                              ReferenceEquals(consent, ApprovalArguments.CompatibleDependencyRemediationConsent);
+            artifact = allowRepair
+                ? await approvalService.ApproveWithDependencyRemediationAsync(artifact.Id, userId, feedback, acceptDebt, ct).ConfigureAwait(false)
+                : await approvalService.ApproveAsync(artifact.Id, userId, feedback, acceptDebt, ct).ConfigureAwait(false);
             var projection = await projectionService.ProjectAsync(artifact, session, ct).ConfigureAwait(false);
             if (projection.Success)
             {

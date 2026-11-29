@@ -8,6 +8,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { apiClient, type ApiAuthContext, type BackgroundJob, type VerificationReceipt } from '../lib/apiClient';
+import { JobActivity, JobFailureDetails } from './JobActivity';
 import { isUnverifiedWithoutIsolation, resolveJobVerificationKind, VerificationBadge } from './VerificationBadge';
 
 interface JobsPanelProps {
@@ -86,6 +87,9 @@ export const JobsPanel: React.FC<JobsPanelProps> = ({
           jobs.map((job) => {
             const jobId = job.jobId ?? '';
             const status = job.status ?? 'Unknown';
+            const isRepair = job.jobType === 'ArtifactDependencyRepair';
+            const isReverification = job.jobType === 'ArtifactDependencyReverification';
+            const jobLabel = isRepair ? '依赖补修' : isReverification ? '补修产物复验' : job.taskId || jobId || job.jobType;
             const receipt = jobId ? verificationReceipts[jobId] : undefined;
             const rawKind = resolveJobVerificationKind(job, receipt);
             const badgeKind =
@@ -100,7 +104,7 @@ export const JobsPanel: React.FC<JobsPanelProps> = ({
             const canResume = Boolean(auth && jobId && (job.waitingUser || job.recoveryNeeded || status === 'WaitingUser'));
             const canRetry = Boolean(auth && jobId && status === 'Failed' && job.failure?.retryable !== false);
             const canContinue = Boolean(
-              auth && jobId && (status === 'Completed' || status === 'Failed' || status === 'Cancelled' || job.recoveryNeeded),
+              !isRepair && !isReverification && auth && jobId && (status === 'Completed' || status === 'Failed' || status === 'Cancelled' || job.recoveryNeeded),
             );
             const canVerify = Boolean(jobId && status === 'Completed' && job.jobType === 'ForgeWorker');
 
@@ -113,7 +117,7 @@ export const JobsPanel: React.FC<JobsPanelProps> = ({
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="min-w-0">
                     <div className="truncate font-mono text-[11px] font-semibold text-slate-100">
-                      {job.taskId || jobId || job.jobType}
+                      {jobLabel}
                     </div>
                     <div className="text-[10px] text-slate-500">
                       {job.workerType || job.jobType}
@@ -134,28 +138,39 @@ export const JobsPanel: React.FC<JobsPanelProps> = ({
                   </div>
                 )}
 
-                {(job.latestMessage || job.summary || job.waitingReason) && (
+                {status === 'Running' ? (
+                  <div className="mt-2">
+                    <JobActivity jobId={jobId} />
+                  </div>
+                ) : (job.latestMessage || job.summary || job.waitingReason) && (
                   <p className="mt-2 text-[11px] leading-relaxed text-slate-300">
                     {job.waitingReason || job.latestMessage || job.summary}
                   </p>
                 )}
 
-                {job.failure?.message && (
-                  <div className="mt-2 rounded border border-rose-500/30 bg-rose-950/30 px-2 py-1.5 text-[11px] text-rose-200">
-                    {job.failure.message}
-                    {job.failure.remedy ? `（建议：${job.failure.remedy}）` : ''}
+                {job.failure && (
+                  <div className="mt-2">
+                    <JobFailureDetails failure={job.failure} />
                   </div>
+                )}
+
+                {receipt?.failureCode && (
+                  <p className="mt-2 break-words text-[11px] text-rose-200">
+                    验收失败 · {receipt.failureCode}
+                    {receipt.message && receipt.message !== receipt.failureCode ? ` · ${receipt.message}` : ''}
+                  </p>
                 )}
 
                 {job.resumeGuidance && (
                   <div className="mt-1.5 text-[11px] text-amber-300/90">恢复提示：{job.resumeGuidance}</div>
                 )}
 
-                {(status === 'Completed' || status === 'Failed' || Boolean(receipt)) && (
+                {(!isReverification && (!isRepair || Boolean(receipt) || Boolean(job.artifactVerification)) &&
+                  (status === 'Completed' || status === 'Failed' || Boolean(receipt))) && (
                   <div className="mt-2">
                     <VerificationBadge
                       kind={badgeKind}
-                      notice={receipt?.verificationNotice || receipt?.message || job.verification?.summary}
+                      notice={job.artifactVerification?.summary || receipt?.verificationNotice || receipt?.message || job.verification?.summary}
                     />
                   </div>
                 )}

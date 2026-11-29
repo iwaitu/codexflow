@@ -3,6 +3,7 @@
 // If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using CodexFlow.Application.Jobs;
+using CodexFlow.Domain.Chat;
 using CodexFlow.Domain.Jobs;
 using Microsoft.EntityFrameworkCore;
 
@@ -50,10 +51,50 @@ public sealed class EfWorkerJobStore(IJobDbContext db) : IWorkerJobStore
 
     public async Task<bool> TryUpdateVerificationPayloadAsync(
         BackgroundJob expected, string payloadJson, string? errorMessage, DateTime updatedAtUtc, CancellationToken ct)
-        => await db.BackgroundJobs.Where(j => j.JobId == expected.JobId && j.Attempt == expected.Attempt &&
+        => await db.BackgroundJobs.Where(j => j.JobId == expected.JobId && j.SessionId == expected.SessionId &&
+                j.Attempt == expected.Attempt &&
                 j.Status == BackgroundJobStatus.Completed && j.ResultPayloadJson == expected.ResultPayloadJson)
             .ExecuteUpdateAsync(setters => setters
                 .SetProperty(j => j.ResultPayloadJson, payloadJson)
                 .SetProperty(j => j.ErrorMessage, errorMessage)
                 .SetProperty(j => j.UpdatedAtUtc, updatedAtUtc), ct).ConfigureAwait(false) == 1;
+
+    public async Task<ArtifactVerificationWriteResult> TryRecordArtifactVerificationAsync(
+        BackgroundJob expected, string payloadJson, OutboxEvent entry, IvilsonChatMessage? notification,
+        string userId, CancellationToken ct)
+    {
+        await using var transaction = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
+        if (!await TryUpdateVerificationPayloadAsync(expected, payloadJson, expected.ErrorMessage, entry.OccurredAtUtc, ct)
+            .ConfigureAwait(false))
+            return default;
+
+        var notificationSaved = false;
+        if (notification is not null)
+        {
+            // Touch the owned active conversation in the same transaction so an archive cannot race the insert.
+            notificationSaved = await db.Conversations.Where(conversation =>
+                    conversation.Id == notification.ConversationId && conversation.UserId == userId &&
+                    conversation.SessionId == expected.SessionId && !conversation.IsArchived &&
+                    (conversation.ThreadType == ConversationThreadType.Chat || conversation.ThreadType == ConversationThreadType.Master))
+                .ExecuteUpdateAsync(setters => setters.SetProperty(conversation => conversation.UpdateAt,
+                    conversation => conversation.UpdateAt < notification.Created ? notification.Created : conversation.UpdateAt), ct)
+                .ConfigureAwait(false) == 1;
+            if (notificationSaved)
+                db.ChatMessages.Add(notification);
+        }
+
+        db.OutboxEvents.Add(entry);
+        try
+        {
+            await db.SaveChangesAsync(ct).ConfigureAwait(false);
+            await transaction.CommitAsync(ct).ConfigureAwait(false);
+            return new(true, notificationSaved);
+        }
+        finally
+        {
+            db.Entry(entry).State = EntityState.Detached;
+            if (notificationSaved && notification is not null)
+                db.Entry(notification).State = EntityState.Detached;
+        }
+    }
 }

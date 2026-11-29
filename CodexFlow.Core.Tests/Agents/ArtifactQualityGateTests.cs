@@ -3,13 +3,37 @@
 // If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using CodexFlow.Contracts;
+using CodexFlow.Core.Execution;
 using CodexFlow.Core.Services;
+using CodexFlow.Services.ArtifactAudit;
+using CodexFlow.Services.ArtifactAudit.Ecosystems;
+using CodexFlow.Services.Background;
+using Moq;
 using Xunit;
 
 namespace CodexFlow.Core.Tests.Agents;
 
 public sealed class ArtifactQualityGateTests
 {
+    [Fact]
+    public void SavedPassingReceiptPreservesManifestTimestampAndGateEvidence()
+    {
+        var receipt = Receipt();
+        var manifest = receipt.Manifest! with
+        {
+            CreatedAtUtc = new DateTimeOffset(2026, 11, 28, 8, 15, 0, TimeSpan.FromHours(8)).AddTicks(1_234)
+        };
+        var hash = ArtifactQualityGate.ComputeManifestHash(manifest);
+        receipt = receipt with { Manifest = manifest, ManifestHash = hash, Audit = receipt.Audit with { ManifestHash = hash } };
+        Assert.True(ArtifactQualityGate.Passes(receipt, manifest.SessionId, manifest.JobId));
+        var original = """{"success":true,"timestamp":"2026-11-28T08:15:00+08:00"}""";
+        var payload = ArtifactVerificationRecord.Attach(original, ArtifactVerificationRecord.Create(receipt).Serialize());
+        Assert.True(ArtifactVerificationRecord.HasSameWorkerResult(original, payload));
+        var saved = Assert.IsType<ArtifactVerificationRecord>(ArtifactVerificationRecord.Read(payload));
+        Assert.Equal("Passed", saved.ToDto().Status);
+        Assert.True(ArtifactQualityGate.Passes(saved.Receipt, manifest.SessionId, manifest.JobId));
+    }
+
     [Fact]
     public void ComputeManifestHash_MatchesPersistedFormat()
     {
@@ -134,6 +158,56 @@ public sealed class ArtifactQualityGateTests
         Assert.False(ArtifactQualityGate.Passes(receipt with { Audit = receipt.Audit with { ReviewedPaths = [] } }, "session", "job"));
         Assert.False(ArtifactQualityGate.Passes(receipt with { Audit = receipt.Audit with { ReviewedPaths = null! } }, "session", "job"));
         Assert.False(ArtifactQualityGate.Passes(receipt with { Audit = receipt.Audit with { ReviewedPaths = [" ", "src/A.cs", "tests/T.cs"] } }, "session", "job"));
+    }
+
+    [Fact]
+    public void NodeVerificationRequiresTheExpectedOfflineStagesAndAudit()
+    {
+        var receipt = Receipt() with { VerificationProjects = ["package.json"] };
+        Assert.False(ArtifactQualityGate.Passes(receipt, "session", "job"));
+        foreach (var useNodeTests in new[] { true, false })
+        {
+            var commands = receipt.Commands.Select(command => command with
+            {
+                Arguments = command.Stage switch
+                {
+                    "restore" => NodeArtifactVerificationCommands.Restore(),
+                    "build" => NodeArtifactVerificationCommands.Build(),
+                    _ => NodeArtifactVerificationCommands.Test(useNodeTests)
+                }
+            }).ToArray();
+            var node = receipt with { Commands = commands };
+            Assert.True(ArtifactQualityGate.Passes(node, "session", "job"));
+            Assert.False(ArtifactQualityGate.Passes(node with { Audit = node.Audit with { State = ArtifactAuditState.Fail } }, "session", "job"));
+            commands[0] = commands[0] with { Arguments = ["npm", "install"] };
+            Assert.False(ArtifactQualityGate.Passes(node, "session", "job"));
+        }
+    }
+
+    [Fact]
+    public async Task PassingNpmAuditReportsScannerAndSnapshotVersions()
+    {
+        var ecosystem = new Mock<ILockfileEcosystem>();
+        ecosystem.SetupGet(item => item.OsvEcosystem).Returns("npm");
+        ecosystem.SetupGet(item => item.ToolName).Returns("osv-npm-offline");
+        ecosystem.SetupGet(item => item.Comparer).Returns(SemVerComparer.Instance);
+        ecosystem.Setup(item => item.ReadAsync(It.IsAny<IIsolatedExecutionSession>(), It.IsAny<SnapshotInventory>(),
+                It.IsAny<CancellationToken>())).ReturnsAsync(new LockfileRead(
+                [new LockedPackage("picocolors", "1.1.1", false, "package-lock.json")], [], null));
+        var data = new Mock<IOsvSnapshotProvider>();
+        var now = DateTimeOffset.UtcNow;
+        data.Setup(item => item.GetSnapshotAsync("npm", It.IsAny<CancellationToken>())).ReturnsAsync(
+            new OsvSnapshotResult(AdvisoryStatus.Ok, new OsvSnapshot("npm", "fixture-snapshot", now, now,
+                new Dictionary<string, IReadOnlyList<OsvAdvisory>> { ["fixture-only"] = [] }), "ok"));
+        var options = new ArtifactAuditOptions();
+        options.Advisory.MinimumPackageEntries = 1;
+        var scanner = new LockfileDependencyScanner(ecosystem.Object, options, data.Object, TimeProvider.System);
+        var result = await scanner.ScanAsync(Mock.Of<IIsolatedExecutionSession>(),
+            new SnapshotInventory([], [], ["package-lock.json"], [], [], []), CancellationToken.None);
+
+        Assert.Equal(ArtifactAuditState.Pass, result.State);
+        Assert.Equal(ArtifactAuditService.PolicyVersion, result.ToolVersion);
+        Assert.Equal("fixture-snapshot", result.DataVersion);
     }
 
     [Fact]

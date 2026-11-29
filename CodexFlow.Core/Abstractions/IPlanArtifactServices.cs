@@ -34,6 +34,9 @@ public interface IPlanApprovalService
     Task<PlanArtifact> ApproveAsync(string planArtifactId, string userId, string? feedback = null, bool acceptExistingDependencyDebt = false, CancellationToken ct = default);
     Task<PlanArtifact> ApproveAsync(string planArtifactId, string userId, string? feedback, CancellationToken cancellationToken)
         => ApproveAsync(planArtifactId, userId, feedback, ct: cancellationToken);
+    Task<PlanArtifact> ApproveWithDependencyRemediationAsync(
+        string planArtifactId, string userId, string? feedback, bool acceptExistingDependencyDebt, CancellationToken ct)
+        => throw new NotSupportedException("This host does not support dependency remediation approval.");
     Task<PlanArtifact> RejectAsync(string planArtifactId, string userId, string? feedback = null, CancellationToken ct = default);
 }
 

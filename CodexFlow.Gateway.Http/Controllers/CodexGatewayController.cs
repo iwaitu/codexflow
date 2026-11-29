@@ -1122,6 +1122,16 @@ public class CodexGatewayController : GatewayEndpointHandler
                         "remote_unverified_envelope",
                         "远程控制通道批准或启动计划必须携带经宿主验签的 X-CF-Verified-Envelope-* 头。"));
                 }
+
+                if (isRemote &&
+                    (validatedStructuredAction.AcceptExistingDependencyDebt ||
+                     validatedStructuredAction.AllowCompatibleDependencyRemediation ||
+                     (validatedStructuredAction.ApproveDependencyUpgrades?.Count ?? 0) > 0))
+                {
+                    return StatusCode(StatusCodes.Status403Forbidden, new GatewayErrorResponse(
+                        "remote_dependency_override_forbidden",
+                        "远程控制通道禁止开启依赖债豁免、依赖升级或兼容依赖自动修复授权，请在桌面端确认。"));
+                }
             }
         }
 
@@ -1884,6 +1894,8 @@ public class GatewayStructuredActionRequest
     /// change introduces), so verification records them as existing debt instead of blocking this plan's fixes. Default false.
     /// </summary>
     public bool? AcceptExistingDependencyDebt { get; set; }
+    /// <summary>For approve: allow an isolated compatible dependency repair within the approved file scope.</summary>
+    public bool? AllowCompatibleDependencyRemediation { get; set; }
     /// <summary>
     /// For approve: package ids whose major-version upgrade the user approves (candidates the host resolved from its own dependency scan;
     /// the user never supplies a version). The host fetches them at approval so the plan's upgrade task can restore them offline.
@@ -1988,9 +2000,10 @@ public static class GatewayStructuredActionMapper
         }
 
         var upgrades = request.ApproveDependencyUpgrades?.Where(id => id is not null).ToArray() ?? [];
-        if (kind != GatewayStructuredActionKind.Approve && (request.AcceptExistingDependencyDebt == true || upgrades.Length > 0))
+        if (kind != GatewayStructuredActionKind.Approve &&
+            (request.AcceptExistingDependencyDebt == true || request.AllowCompatibleDependencyRemediation == true || upgrades.Length > 0))
         {
-            error = "StructuredAction.AcceptExistingDependencyDebt 和 ApproveDependencyUpgrades 只能用于 approve。";
+            error = "依赖授权选项只能用于批准计划。";
             return false;
         }
 
@@ -2004,7 +2017,8 @@ public static class GatewayStructuredActionMapper
             kind, request.PlanArtifactId, request.PlanVersion, request.PlanHash, request.IdempotencyKey,
             request.StartExecution ?? true,
             request.AcceptExistingDependencyDebt ?? false,
-            upgrades.Length == 0 ? null : upgrades.Distinct(StringComparer.OrdinalIgnoreCase).ToArray());
+            upgrades.Length == 0 ? null : upgrades.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
+            request.AllowCompatibleDependencyRemediation ?? false);
         error = null;
         return true;
     }

@@ -5,7 +5,10 @@
 using CodexFlow.Application.Jobs;
 using CodexFlow.Application.Jobs.Dtos;
 using CodexFlow.Core.Models.Jobs;
+using CodexFlow.Core.Protocols;
+using CodexFlow.Core.Workers;
 using Microsoft.Extensions.DependencyInjection;
+using Newtonsoft.Json.Linq;
 
 namespace CodexFlow.Services.Background
 {
@@ -69,6 +72,7 @@ namespace CodexFlow.Services.Background
                     ResumeStrategy = WorkerProjectionHelpers.ResolveResumeStrategy(dbSnapshotRaw.ResultPayloadJson),
                     ResumeGuidance = WorkerProjectionHelpers.ResolveResumeGuidance(dbSnapshotRaw.ResultPayloadJson),
                     Verification = WorkerProjectionHelpers.ResolveVerification(dbSnapshotRaw.ResultPayloadJson),
+                    ArtifactVerification = ArtifactVerificationRecord.Read(dbSnapshotRaw.ResultPayloadJson)?.ToDto(),
                     Failure = WorkerProjectionHelpers.ResolveFailure(dbSnapshotRaw.Status, dbSnapshotRaw.ErrorMessage, dbSnapshotRaw.ResultPayloadJson),
                     Summary = WorkerProjectionHelpers.BuildSummary(
                         dbSnapshotRaw.Status,
@@ -102,7 +106,7 @@ namespace CodexFlow.Services.Background
                     ? seq
                     : 0;
 
-                return new BackgroundJobDto
+                return WithPlanBinding(new BackgroundJobDto
                 {
                     JobId = jobId,
                     SessionId = dict.GetValueOrDefault("SessionId") ?? dbSnapshot?.SessionId,
@@ -118,6 +122,7 @@ namespace CodexFlow.Services.Background
                     ResumeStrategy = effectiveRecoveryNeeded ? dict.GetValueOrDefault("ResumeStrategy") ?? dbSnapshot?.ResumeStrategy : null,
                     ResumeGuidance = effectiveRecoveryNeeded ? dict.GetValueOrDefault("ResumeGuidance") ?? dbSnapshot?.ResumeGuidance : null,
                     Verification = dbSnapshot?.Verification,
+                    ArtifactVerification = dbSnapshot?.ArtifactVerification,
                     Failure = IsTerminalStatus(effectiveStatus) ? dbSnapshot?.Failure : null,
                     Status = effectiveStatus,
                     LatestSeq = Math.Max(redisLatestSeq, dbSnapshot?.LatestSeq ?? 0),
@@ -129,13 +134,13 @@ namespace CodexFlow.Services.Background
                     UpdatedAtUtc = DateTime.TryParse(dict.GetValueOrDefault("UpdatedAtUtc"), out var dt)
                         ? dt
                         : dbSnapshot?.UpdatedAtUtc ?? DateTime.UtcNow
-                };
+                }, dbSnapshotRaw);
             }
 
             // Fallback to DB
             var job = dbSnapshot == null
                 ? null
-                : new BackgroundJobDto
+                : WithPlanBinding(new BackgroundJobDto
                 {
                     JobId = dbSnapshot.JobId,
                     SessionId = dbSnapshot.SessionId,
@@ -154,17 +159,39 @@ namespace CodexFlow.Services.Background
                     ResumeStrategy = dbSnapshot.ResumeStrategy,
                     ResumeGuidance = dbSnapshot.ResumeGuidance,
                     Verification = dbSnapshot.Verification,
+                    ArtifactVerification = dbSnapshot.ArtifactVerification,
                     Failure = dbSnapshot.Failure,
                     ResumeToken = dbSnapshot.ResumeToken,
                     LatestSeq = dbSnapshot.LatestSeq,
                     LatestMessage = dbSnapshot.Summary
-                };
+                }, dbSnapshotRaw);
 
             return job;
         }
 
         private static bool IsTerminalStatus(string? status)
             => status is "Completed" or "Failed" or "Cancelled" or "FailedRecoveryNeeded";
+
+        private static BackgroundJobDto WithPlanBinding(BackgroundJobDto view, JobViewSnapshot? job)
+        {
+            if (job is not null &&
+                WorkerJobTypes.TryResolveWorkerType(job.JobType, out var workerType) &&
+                workerType is WorkerType.Forge or WorkerType.Explore &&
+                WorkerProjectionHelpers.ParseJson(job.PayloadJson) is { } payload &&
+                payload["planArtifactId"] is JValue { Value: string planId } &&
+                payload["planVersion"] is JValue { Value: string version } &&
+                payload["planHash"] is JValue { Value: string hash } &&
+                !string.IsNullOrWhiteSpace(planId) &&
+                !string.IsNullOrWhiteSpace(version) &&
+                !string.IsNullOrWhiteSpace(hash))
+            {
+                view.PlanArtifactId = planId;
+                view.PlanVersion = version;
+                view.PlanHash = hash;
+            }
+
+            return view;
+        }
 
         /// <summary>
         /// 获取指定会话下的全部后台作业视图。
@@ -177,7 +204,7 @@ namespace CodexFlow.Services.Background
             // unless we specifically build one.
             var jobs = await _jobs.ReadSessionViewsAsync(sessionId);
 
-            return jobs.Select(job => new BackgroundJobDto
+            return jobs.Select(job => WithPlanBinding(new BackgroundJobDto
             {
                 JobId = job.JobId,
                 SessionId = job.SessionId,
@@ -206,6 +233,7 @@ namespace CodexFlow.Services.Background
                 ResumeStrategy = WorkerProjectionHelpers.ResolveResumeStrategy(job.ResultPayloadJson),
                 ResumeGuidance = WorkerProjectionHelpers.ResolveResumeGuidance(job.ResultPayloadJson),
                 Verification = WorkerProjectionHelpers.ResolveVerification(job.ResultPayloadJson),
+                ArtifactVerification = ArtifactVerificationRecord.Read(job.ResultPayloadJson)?.ToDto(),
                 Failure = WorkerProjectionHelpers.ResolveFailure(job.Status, job.ErrorMessage, job.ResultPayloadJson),
                 ResumeToken = job.ResumeToken,
                 LatestSeq = job.LatestSeq,
@@ -216,7 +244,7 @@ namespace CodexFlow.Services.Background
                     job.ShortSummary,
                     job.WaitingReason,
                     job.ErrorMessage)
-            });
+            }, job));
         }
 
         /// <summary>

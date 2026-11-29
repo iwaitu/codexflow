@@ -149,7 +149,8 @@ public sealed record GatewayStructuredAction(
     string? IdempotencyKey = null,
     bool StartExecution = true,
     bool AcceptExistingDependencyDebt = false,
-    IReadOnlyList<string>? ApproveDependencyUpgrades = null);
+    IReadOnlyList<string>? ApproveDependencyUpgrades = null,
+    bool AllowCompatibleDependencyRemediation = false);
 
 /// <summary>
 /// Side channel for trusted structured actions. <see cref="GatewayMessage"/> lives in Core (another owner),

@@ -131,6 +131,7 @@ public static class OrchestrationServiceCollectionExtensions
         services.AddScoped<ITestFrameworkAdapter, CSharpXUnitAdapter>();
         services.AddScoped<ITestFrameworkAdapter, PythonPytestAdapter>();
         services.AddScoped<ITestFrameworkAdapter, NodeJestAdapter>();
+        services.AddScoped<ITestFrameworkAdapter, NodeTestAdapter>();
         services.AddScoped<ITestFrameworkAdapter, JavaJUnitAdapter>();
         // 瑷诲唺 Semantic Diff 鏈嶅嫏 (鏀寔澶氳獮瑷€)
         services.AddScoped<ILanguageSemanticDiffProvider, RoslynSemanticDiffProvider>();
@@ -246,6 +247,7 @@ public static class OrchestrationServiceCollectionExtensions
         services.AddScoped<CodexFlow.Services.Verification.IProjectVerifier, CodexFlow.Services.Verification.NodeProjectVerifier>();
         services.AddScoped<CodexFlow.Services.Verification.IProjectVerifier, CodexFlow.Services.Verification.PythonProjectVerifier>();
         services.AddScoped<IForgeArtifactVerificationService, ForgeArtifactVerificationService>();
+        services.AddScoped<ArtifactDependencyRemediationJobs>();
         services.AddScoped<IBackgroundJobService, BackgroundJobService>();
         services.AddSingleton<CodexFlow.Core.Execution.Approval.IBackgroundJobApprovalResumer, BackgroundJobApprovalResumer>();
         services.AddScoped<IPlanTaskDispatchService, PlanTaskDispatchService>();

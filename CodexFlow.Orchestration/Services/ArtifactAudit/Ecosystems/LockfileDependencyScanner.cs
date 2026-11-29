@@ -155,7 +155,7 @@ public sealed class LockfileDependencyScanner(
     }
 
     private AuditLayerOutcome Out(ArtifactAuditState state, string reason, string message, string data, IReadOnlyList<ArtifactAuditFinding> findings) =>
-        new(Layer, state, reason, message, ecosystem.ToolName, string.Empty, data, findings);
+        new(Layer, state, reason, message, ecosystem.ToolName, ArtifactAuditService.PolicyVersion, data, findings);
 }
 
 /// <summary>npm: <c>package-lock.json</c> next to every <c>package.json</c>; only lockfileVersion 2 and 3.</summary>

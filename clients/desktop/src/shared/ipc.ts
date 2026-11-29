@@ -87,6 +87,7 @@ export interface StructuredPlanActionPayload {
   idempotencyKey?: string;
   startExecution?: boolean;
   acceptExistingDependencyDebt?: boolean;
+  allowCompatibleDependencyRemediation?: boolean;
   approveDependencyUpgrades?: string[];
 }
 
