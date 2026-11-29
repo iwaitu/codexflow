@@ -74,15 +74,8 @@ describe('In-conversation search (Ctrl+F)', () => {
         isTurnRunning={false}
         toolCalls={[]}
         pendingApprovals={[]}
-        currentPlan={null}
-        jobs={[]}
-        verificationReceipts={{}}
-        workerBar={{ status: 'idle', message: '' }}
-        executionBackend="Local"
         controlPlaneAvailable
         onApprovalResolved={vi.fn()}
-        onPlanActionSubmitted={vi.fn()}
-        onVerifyJob={vi.fn().mockResolvedValue(undefined)}
         onSwitchManaged={vi.fn()}
         searchOpen
         searchFocusNonce={1}

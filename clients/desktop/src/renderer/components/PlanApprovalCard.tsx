@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { Check, FileText, Play, X } from 'lucide-react';
+import { Check, ChevronRight, FileText, Play, X } from 'lucide-react';
 import type { BackgroundJob, SessionPlan } from '../lib/apiClient';
+import { useI18n } from '../lib/i18n';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { VerificationBadge } from './VerificationBadge';
 
@@ -25,6 +26,7 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = ({
   onSubmitted,
   onRequestSwitchManaged,
 }) => {
+  const { t } = useI18n();
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [repairConsent, setRepairConsent] = useState<string | null>(null);
@@ -85,14 +87,17 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = ({
   };
 
   return (
-    <div
+    <section
+      aria-label={t('overview.executionPlan')}
       data-testid="plan-approval-card"
-      className="rounded-xl border border-indigo-500/40 bg-indigo-950/20 p-4 shadow-lg"
+      className="conversation-execution-card min-h-0 overflow-y-auto overscroll-contain rounded-2xl border border-indigo-500/35 bg-slate-950 p-3.5 shadow-xl"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-indigo-500/20 pb-3">
-        <div className="flex items-center gap-2">
-          <FileText className="h-4 w-4 text-indigo-400" />
-          <span className="text-sm font-semibold text-indigo-100">执行计划</span>
+      <div className="flex flex-wrap items-center justify-between gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <h2 className="flex items-center gap-1.5 text-xs font-semibold text-slate-100">
+            <FileText aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+            {t('overview.executionPlan')}
+          </h2>
           <span className="rounded bg-indigo-500/20 px-2 py-0.5 text-xs text-indigo-200">{plan.status}</span>
           {isLocal && (plan.status === 'Completed' || plan.status === 'Executing') && (
             <VerificationBadge unverified notice="本地执行模式下未经过容器隔离验证" />
@@ -103,16 +108,22 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = ({
         </span>
       </div>
 
-      <div className="mt-3 max-h-80 overflow-y-auto pr-1">
-        <MarkdownRenderer content={plan.markdown} />
-      </div>
+      <details className="group mt-3 rounded-md border border-slate-800">
+        <summary className="flex cursor-pointer list-none items-center gap-1.5 px-2 py-1.5 text-xs text-slate-200 hover:bg-slate-800 [&::-webkit-details-marker]:hidden">
+          <ChevronRight aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-slate-400 group-open:rotate-90" />
+          {t('overview.planDetails')}
+        </summary>
+        <div className="max-h-72 overflow-auto border-t border-slate-800 p-2 [overflow-wrap:anywhere]">
+          <MarkdownRenderer content={plan.markdown} />
+        </div>
+      </details>
 
       {plan.tasks.length > 0 && (
         <div className="mt-3 space-y-1 border-t border-indigo-500/20 pt-2">
           <div className="text-xs font-medium text-slate-300">任务列表 ({plan.tasks.length})</div>
           {plan.tasks.map((t) => (
-            <div key={t.id} className="flex items-center justify-between rounded bg-slate-900/70 px-2.5 py-1.5 text-xs">
-              <span className="truncate text-slate-200">
+            <div key={t.id} className="flex items-start justify-between rounded bg-slate-900/70 px-2 py-1.5 text-xs">
+              <span className="min-w-0 text-slate-200 [overflow-wrap:anywhere]">
                 <span className="mr-2 font-mono text-indigo-300">{t.id}</span>
                 {t.title}
               </span>
@@ -198,6 +209,6 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = ({
           )}
         </div>
       )}
-    </div>
+    </section>
   );
 };

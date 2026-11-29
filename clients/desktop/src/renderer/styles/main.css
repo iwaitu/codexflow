@@ -2,22 +2,17 @@
 
 @layer components {
   .chat-gutter {
-    --chat-gutter-size: clamp(
-      0.75rem,
-      min(calc((100cqi - 690px) / 2), calc((100vw - 960px) / 2)),
-      20%
-    );
+    --chat-gutter-size: max(0.75rem, calc((100cqi - 56rem) / 2));
     padding-inline: var(--chat-gutter-size);
   }
 
-  /* Extend the native scrollbar across the overview's reserved space. */
   .conversation-scroll {
-    width: calc(100% + var(--conversation-overview-width, 0px));
-    padding-inline-end: calc(var(--chat-gutter-size) + var(--conversation-overview-width, 0px));
+    scrollbar-gutter: stable;
+    padding-inline-end: max(0.75rem, calc(var(--chat-gutter-size) - 8px));
   }
 
   .conversation-scroll[data-turn-navigation] {
-    padding-inline-end: calc(max(2.25rem, var(--chat-gutter-size)) + var(--conversation-overview-width, 0px));
+    padding-inline-end: max(2.25rem, calc(var(--chat-gutter-size) - 8px));
   }
 }
 
@@ -25,19 +20,42 @@
   grid-template-columns: minmax(0, 1fr);
 }
 
-.conversation-overview-rail {
+.conversation-sidebar {
   display: none;
+}
+
+@container (width < 72rem) {
+  .conversation-sidebar[data-execution-open] {
+    position: absolute;
+    inset-block: 0;
+    inset-inline-end: 0;
+    display: flex;
+    z-index: 30;
+    width: min(100%, 24rem);
+    pointer-events: none;
+  }
+
+  .conversation-overview-card {
+    display: none;
+  }
+
+  .conversation-execution-card {
+    pointer-events: auto;
+  }
 }
 
 /* Use the available conversation width after both sidebars are laid out. */
 @container (min-width: 72rem) {
-  .conversation-layout {
-    --conversation-overview-width: 14.25rem;
-    grid-template-columns: minmax(0, 1fr) var(--conversation-overview-width);
+  .conversation-layout[data-has-sidebar] {
+    grid-template-columns: minmax(0, 1fr) clamp(21rem, 23cqi, 27rem);
   }
 
-  .conversation-overview-rail {
-    display: block;
+  .conversation-sidebar {
+    display: flex;
+  }
+
+  .conversation-overview-card:not(:only-child) {
+    max-block-size: 52%;
   }
 }
 

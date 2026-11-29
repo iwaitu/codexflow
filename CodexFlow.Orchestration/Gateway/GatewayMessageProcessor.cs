@@ -117,6 +117,7 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
         "download_artifact"
     ];
 
+    // Command and test execution require the trusted context bound by a worker job.
     private static readonly string[] GatewayDeferredToolNames =
     [
         "browser_evaluate",
@@ -125,8 +126,6 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
         "write_file",
         "create_directory",
         "delete_file",
-        "exec_cmd",
-        "run_tests",
         "search_file_index",
         "skill",
         "hs_read",

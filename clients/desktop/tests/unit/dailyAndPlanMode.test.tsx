@@ -405,17 +405,10 @@ describe('Daily/Development WorkMode, Slash /plan, and Script SHA-256 Approval',
         isTurnRunning={false}
         toolCalls={[]}
         pendingApprovals={[]}
-        currentPlan={null}
-        jobs={[]}
-        verificationReceipts={{}}
-        workerBar={{ status: 'idle', message: null }}
-        executionBackend="Local"
         controlPlaneAvailable
         workMode="Daily"
         planModeActive={false}
         onApprovalResolved={vi.fn()}
-        onPlanActionSubmitted={vi.fn()}
-        onVerifyJob={vi.fn()}
         onSwitchManaged={vi.fn()}
       />,
     );
@@ -433,17 +426,10 @@ describe('Daily/Development WorkMode, Slash /plan, and Script SHA-256 Approval',
         isTurnRunning={false}
         toolCalls={[]}
         pendingApprovals={[]}
-        currentPlan={null}
-        jobs={[]}
-        verificationReceipts={{}}
-        workerBar={{ status: 'idle', message: null }}
-        executionBackend="Local"
         controlPlaneAvailable
         workMode="Development"
         planModeActive={false}
         onApprovalResolved={vi.fn()}
-        onPlanActionSubmitted={vi.fn()}
-        onVerifyJob={vi.fn()}
         onSwitchManaged={vi.fn()}
       />,
     );

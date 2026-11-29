@@ -13,7 +13,7 @@ interface ConversationOverviewProps {
   planModeActive: boolean;
   contextWindow: SessionContextWindow | null;
   changedFileCount: number | null;
-  jobCount: number;
+  jobCount: number | null;
   activeInspectorTab: InspectorTab | null;
   browserRunning: boolean;
   computerActive: boolean;
@@ -48,6 +48,8 @@ export function ConversationOverview({
     { tab: 'files', label: t('workspace.files'), icon: FolderTree, count: null },
     ...(inDevelopment ? [
       { tab: 'changes', label: t('workspace.changes'), icon: FileDiff, count: changedFileCount },
+    ] as const : []),
+    ...(jobCount !== null ? [
       { tab: 'jobs', label: t('workspace.jobs'), icon: Cpu, count: jobCount },
     ] as const : []),
     { tab: 'browser', label: t('workspace.browser'), icon: Globe, count: null },
@@ -140,7 +142,7 @@ export function ConversationOverview({
 
   return (
     <aside
-      className="conversation-overview-rail z-10 mx-2.5 mt-3 min-w-0 max-h-[calc(100%-1.5rem)] self-start overflow-y-auto rounded-xl border border-slate-800 bg-slate-950 text-slate-200 shadow-lg"
+      className="conversation-overview-card max-h-full shrink-0 overflow-y-auto overscroll-contain rounded-2xl border border-slate-800 bg-slate-950 text-slate-200 shadow-xl"
       aria-labelledby={headingId}
     >
       <h2 id={headingId} className="flex items-center gap-2 px-3.5 py-3 text-xs font-semibold text-slate-100">

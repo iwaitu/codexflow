@@ -1,21 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { AlertTriangle, ArrowDown, Bot, CheckCircle2, ChevronDown, ChevronUp, Cpu, FolderPlus, Loader2, Plus, RefreshCw, Search, ShieldCheck, X } from 'lucide-react';
+import { AlertTriangle, ArrowDown, Bot, ChevronDown, ChevronUp, FolderPlus, Loader2, Plus, RefreshCw, Search, ShieldCheck, X } from 'lucide-react';
 import type { BrowserApprovalRequestDto, BusinessApprovalRequestDto, ComputerApprovalRequestDto } from '@shared/ipc';
-import type { BackgroundJob, PlanModeExitRequestState, SessionPlan, SessionWorkMode, VerificationReceipt } from '../lib/apiClient';
+import type { PlanModeExitRequestState, SessionWorkMode } from '../lib/apiClient';
 import { applyCssHighlightsForSearch, clearCssHighlightsForSearch, findSessionSearchMatches } from '../lib/chatSearch';
-import type { UiMessage, UiPendingApproval, UiToolCall, WorkerBarState } from '../lib/sessionRecovery';
+import type { UiMessage, UiPendingApproval, UiToolCall } from '../lib/sessionRecovery';
 import { BrowserApprovalCard } from './BrowserApprovalCard';
 import { BusinessSkillApprovalCard } from './BusinessSkillApprovalCard';
 import { ChatTurnNavigation, collectChatTurns } from './ChatTurnNavigation';
 import { ComputerApprovalCard } from './ComputerApprovalCard';
-import { JobActivity, JobFailureDetails } from './JobActivity';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { MessageItem } from './MessageItem';
-import { PlanApprovalCard } from './PlanApprovalCard';
 import { ToolApprovalCard } from './ToolApprovalCard';
 import { ToolCallCard } from './ToolCallCard';
-import { isUnverifiedWithoutIsolation, resolveJobVerificationKind, VerificationBadge } from './VerificationBadge';
 
 interface ChatViewProps {
   sessionId: string | null;
@@ -31,11 +28,7 @@ interface ChatViewProps {
   pendingBusinessApprovals?: BusinessApprovalRequestDto[];
   pendingBrowserApprovals?: BrowserApprovalRequestDto[];
   pendingComputerApprovals?: ComputerApprovalRequestDto[];
-  currentPlan: SessionPlan | null;
-  jobs: BackgroundJob[];
-  verificationReceipts: Record<string, VerificationReceipt>;
-  workerBar: WorkerBarState;
-  executionBackend: string | null;
+  hasCurrentPlan?: boolean;
   controlPlaneAvailable: boolean;
   workMode?: SessionWorkMode;
   planModeActive?: boolean;
@@ -51,10 +44,8 @@ interface ChatViewProps {
   onBusinessApprovalResolved?: (approvalId: string) => void;
   onBrowserApprovalResolved?: (approvalId: string) => void;
   onComputerApprovalResolved?: (approvalId: string) => void;
-  onPlanActionSubmitted: () => void;
   onConfirmExitPlanMode?: () => Promise<void>;
   onDismissPlanModeExitRequest?: () => void;
-  onVerifyJob: (jobId: string) => Promise<void>;
   onSwitchManaged: () => void;
   searchOpen?: boolean;
   searchFocusNonce?: number;
@@ -75,11 +66,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   pendingBusinessApprovals = [],
   pendingBrowserApprovals = [],
   pendingComputerApprovals = [],
-  currentPlan,
-  jobs,
-  verificationReceipts,
-  workerBar,
-  executionBackend,
+  hasCurrentPlan = false,
   controlPlaneAvailable,
   workMode = 'Development',
   planModeActive = false,
@@ -95,10 +82,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   onBusinessApprovalResolved,
   onBrowserApprovalResolved,
   onComputerApprovalResolved,
-  onPlanActionSubmitted,
   onConfirmExitPlanMode,
   onDismissPlanModeExitRequest,
-  onVerifyJob,
   onSwitchManaged,
   searchOpen = false,
   searchFocusNonce = 0,
@@ -343,7 +328,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
         {messages.length === 0 &&
           !isTurnRunning &&
-          !currentPlan &&
+          !hasCurrentPlan &&
           pendingApprovals.length === 0 &&
           pendingBusinessApprovals.length === 0 && (
           !sessionId ? (
@@ -635,92 +620,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
       )}
 
-      {sessionId && workMode !== 'Daily' && currentPlan && (
-        <div className="mt-4">
-          <PlanApprovalCard
-            sessionId={sessionId}
-            conversationId={conversationId}
-            plan={currentPlan}
-            jobs={jobs}
-            executionBackend={executionBackend}
-            controlPlaneAvailable={controlPlaneAvailable}
-            onSubmitted={onPlanActionSubmitted}
-            onRequestSwitchManaged={onSwitchManaged}
-          />
-        </div>
-      )}
-
-      {workerBar.status !== 'idle' && (
-        <div className="mt-4 flex items-center gap-2 rounded-lg border border-slate-800 bg-slate-900/80 px-3 py-2 text-xs text-slate-200">
-          <Cpu className="h-4 w-4 text-indigo-400" />
-          <span>{workerBar.message}</span>
-        </div>
-      )}
-
-      {jobs.length > 0 && (
-        <div className="mt-4 space-y-2 rounded-xl border border-slate-800 bg-slate-900/50 p-3">
-          <div className="text-xs font-medium text-slate-300">后台作业 ({jobs.length})</div>
-          {jobs.map((job) => {
-            const jobId = job.jobId ?? '';
-            const isRepair = job.jobType === 'ArtifactDependencyRepair';
-            const isReverification = job.jobType === 'ArtifactDependencyReverification';
-            const jobLabel = isRepair ? '依赖补修' : isReverification ? '补修产物复验' : job.taskId || jobId;
-            const receipt = jobId ? verificationReceipts[jobId] : undefined;
-            const rawKind = resolveJobVerificationKind(job, receipt);
-            const badgeKind =
-              rawKind === 'unverified' && isUnverifiedWithoutIsolation(job, receipt, executionBackend)
-                ? 'verified_unisolated'
-                : rawKind;
-            return (
-              <div
-                key={jobId || `${job.taskId}-${job.status}`}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs"
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <CheckCircle2 className="h-3.5 w-3.5 text-slate-400" />
-                  <span className="font-mono text-slate-200">{jobLabel}</span>
-                  <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-300">
-                    {job.status}
-                  </span>
-                  {!isReverification && (job.status === 'Completed' || job.status === 'Failed' || Boolean(receipt)) && (
-                    <VerificationBadge
-                      kind={badgeKind}
-                      notice={job.artifactVerification?.summary || receipt?.verificationNotice || receipt?.message || job.verification?.summary}
-                    />
-                  )}
-                </div>
-
-                {(isRepair || isReverification) && job.summary && (
-                  <p className="mt-1 basis-full text-slate-300">{job.summary}</p>
-                )}
-
-                {job.status === 'Running' && (
-                  <div className="min-w-0 basis-full">
-                    <JobActivity jobId={jobId} announce />
-                  </div>
-                )}
-
-                {job.failure && (
-                  <div className="min-w-0 basis-full">
-                    <JobFailureDetails failure={job.failure} />
-                  </div>
-                )}
-
-                {job.status === 'Completed' && job.jobType === 'ForgeWorker' && jobId && (
-                  <button
-                    type="button"
-                    onClick={() => void onVerifyJob(jobId)}
-                    className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-800 px-2 py-1 text-[11px] text-slate-200 hover:bg-slate-700"
-                  >
-                    <ShieldCheck className="h-3 w-3" />
-                    触发验收
-                  </button>
-                )}
-              </div>
-            );
-          })}
-        </div>
-      )}
       </div>
 
       {turns.length > 0 && (

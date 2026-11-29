@@ -20,6 +20,7 @@ interface WorkspaceInspectorProps {
   open: boolean;
   activeTab: InspectorTab;
   workMode?: SessionWorkMode;
+  showJobsTab?: boolean;
   auth: ApiAuthContext | null;
   sessionId: string | null;
   workspacePath?: string | null;
@@ -56,6 +57,7 @@ export const WorkspaceInspector: React.FC<WorkspaceInspectorProps> = ({
   open,
   activeTab,
   workMode = 'Development',
+  showJobsTab = workMode !== 'Daily',
   auth,
   sessionId,
   workspacePath,
@@ -184,32 +186,32 @@ export const WorkspaceInspector: React.FC<WorkspaceInspectorProps> = ({
             <span className="@max-[24rem]:sr-only">文件</span>
           </button>
           {showEngineeringTabs && (
-            <>
-              <button
-                type="button"
-                onClick={() => onSelectTab('changes')}
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium ${
-                  activeTab === 'changes'
-                    ? 'bg-slate-800 text-slate-100'
-                    : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
-                }`}
-              >
-                <FileDiff className="h-3.5 w-3.5" />
-                <span className="@max-[24rem]:sr-only">变更{changedCount > 0 ? ` (${changedCount})` : ''}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => onSelectTab('jobs')}
-                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium ${
-                  activeTab === 'jobs'
-                    ? 'bg-slate-800 text-slate-100'
-                    : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
-                }`}
-              >
-                <Cpu className="h-3.5 w-3.5" />
-                <span className="@max-[24rem]:sr-only">作业{jobs.length > 0 ? ` (${jobs.length})` : ''}</span>
-              </button>
-            </>
+            <button
+              type="button"
+              onClick={() => onSelectTab('changes')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium ${
+                activeTab === 'changes'
+                  ? 'bg-slate-800 text-slate-100'
+                  : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
+              }`}
+            >
+              <FileDiff className="h-3.5 w-3.5" />
+              <span className="@max-[24rem]:sr-only">变更{changedCount > 0 ? ` (${changedCount})` : ''}</span>
+            </button>
+          )}
+          {showJobsTab && (
+            <button
+              type="button"
+              onClick={() => onSelectTab('jobs')}
+              className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium ${
+                activeTab === 'jobs'
+                  ? 'bg-slate-800 text-slate-100'
+                  : 'text-slate-400 hover:bg-slate-900 hover:text-slate-200'
+              }`}
+            >
+              <Cpu className="h-3.5 w-3.5" />
+              <span className="@max-[24rem]:sr-only">作业{jobs.length > 0 ? ` (${jobs.length})` : ''}</span>
+            </button>
           )}
           <button
             type="button"
@@ -286,7 +288,7 @@ export const WorkspaceInspector: React.FC<WorkspaceInspectorProps> = ({
             onRefresh={onRefreshChanges}
           />
         )}
-        {open && activeTab === 'jobs' && showEngineeringTabs && (
+        {open && activeTab === 'jobs' && showJobsTab && (
           <JobsPanel
             auth={auth}
             sessionId={sessionId}

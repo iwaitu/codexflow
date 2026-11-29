@@ -8,6 +8,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { apiClient, type ApiAuthContext, type BackgroundJob, type VerificationReceipt } from '../lib/apiClient';
+import { useAppStore } from '../stores/useAppStore';
 import { JobActivity, JobFailureDetails } from './JobActivity';
 import { isUnverifiedWithoutIsolation, resolveJobVerificationKind, VerificationBadge } from './VerificationBadge';
 
@@ -32,6 +33,7 @@ export const JobsPanel: React.FC<JobsPanelProps> = ({
   onVerifyJob,
   onJobsMutated,
 }) => {
+  const workerMessage = useAppStore((state) => state.workerBar.message);
   const [busyJobId, setBusyJobId] = useState<string | null>(null);
   const [continueTargetJobId, setContinueTargetJobId] = useState<string | null>(null);
   const [continuePrompt, setContinuePrompt] = useState('');
@@ -79,7 +81,12 @@ export const JobsPanel: React.FC<JobsPanelProps> = ({
       )}
 
       <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3">
-        {jobs.length === 0 ? (
+        {workerMessage && (
+          <p role="status" className="break-words rounded-lg bg-slate-900/80 px-2.5 py-2 text-xs text-slate-200">
+            {workerMessage}
+          </p>
+        )}
+        {jobs.length === 0 && !workerMessage ? (
           <div className="rounded-lg border border-dashed border-slate-800 px-3 py-4 text-xs text-slate-500">
             当前工作区暂无后台作业。在主对话批准计划并开始执行后，Worker 作业将在此展示。
           </div>
@@ -140,7 +147,7 @@ export const JobsPanel: React.FC<JobsPanelProps> = ({
 
                 {status === 'Running' ? (
                   <div className="mt-2">
-                    <JobActivity jobId={jobId} />
+                    <JobActivity jobId={jobId} announce />
                   </div>
                 ) : (job.latestMessage || job.summary || job.waitingReason) && (
                   <p className="mt-2 text-[11px] leading-relaxed text-slate-300">
