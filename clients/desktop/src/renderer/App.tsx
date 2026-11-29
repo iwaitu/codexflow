@@ -1,12 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
-import { PanelRightClose, PanelRightOpen } from 'lucide-react';
+import { ListTodo, PanelRightClose, PanelRightOpen } from 'lucide-react';
 import { BusinessSkillsHub } from './components/business-skills/BusinessSkillsHub';
 import { AboutModal } from './components/AboutModal';
 import { ChatView } from './components/ChatView';
 import { CommandPaletteModal, type CommandPaletteItem } from './components/CommandPaletteModal';
 import { Composer, type WorkspaceAttachmentRequest } from './components/Composer';
 import { ConversationOverview } from './components/ConversationOverview';
+import { PlanApprovalCard } from './components/PlanApprovalCard';
 import { SettingsModal, type SettingsTabKind } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
 import { StatusBar } from './components/StatusBar';
@@ -49,6 +50,9 @@ export const App: React.FC = () => {
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabKind>('execution');
   const [chatSearchOpen, setChatSearchOpen] = useState(false);
   const [chatSearchFocusNonce, setChatSearchFocusNonce] = useState(0);
+  const [openExecutionFor, setOpenExecutionFor] = useState<string | null>(null);
+  const executionToggleRef = useRef<HTMLButtonElement>(null);
+  const executionRailRef = useRef<HTMLDivElement>(null);
   const sseRef = useRef<SessionSseClient | null>(null);
   const prevRestartCount = useRef<number>(0);
   const wasTurnRunningRef = useRef(false);
@@ -124,6 +128,8 @@ export const App: React.FC = () => {
     setSessionPolicyState,
     dismissPlanModeExitRequest,
   } = useAppStore();
+
+  const showJobsTab = activeWorkMode !== 'Daily' || jobs.length > 0 || Boolean(workerBar.message);
 
   useEffect(() => {
     syncHostPreferences();
@@ -282,11 +288,12 @@ export const App: React.FC = () => {
       activeWorkMode === 'Daily' &&
       inspectorTab !== 'files' &&
       inspectorTab !== 'browser' &&
-      inspectorTab !== 'computer'
+      inspectorTab !== 'computer' &&
+      !(inspectorTab === 'jobs' && showJobsTab)
     ) {
       setInspectorTab('files');
     }
-  }, [activeWorkMode, inspectorTab, setInspectorTab]);
+  }, [activeWorkMode, inspectorTab, showJobsTab, setInspectorTab]);
 
   useEffect(() => {
     if (systemStatusQuery.data && !systemStatusQuery.data.modelConfigured && !wizardDismissed) {
@@ -470,6 +477,20 @@ export const App: React.FC = () => {
 
   const browserRunning = browserState?.status === 'running';
   const computerActive = Boolean(computerState?.active && !computerState.emergencyStopped);
+  const executionPlan = activeSessionId && activeWorkMode !== 'Daily' ? currentPlan : null;
+  const showOverview = !isInspectorOpen;
+  const hasConversationSidebar = showOverview || Boolean(executionPlan);
+  const executionScope = JSON.stringify([activeSessionId, activeConversationId]);
+  const executionOpen = Boolean(executionPlan) && openExecutionFor === executionScope;
+  const executionLabel = t('overview.executionPlan');
+  const executionBackend = systemStatusQuery.data?.executionBackend ?? executionSettingsQuery.data?.backend ?? null;
+
+  useEffect(() => {
+    if (executionOpen && executionToggleRef.current?.getClientRects().length) {
+      executionRailRef.current?.focus({ preventScroll: true });
+    }
+  }, [executionOpen]);
+
   const inspectorToggleLabel = t(isInspectorOpen ? 'workspace.hideInspector' : 'workspace.showInspector');
   const activeToolStatus = [
     browserRunning ? t('overview.browserRunning') : '',
@@ -483,7 +504,7 @@ export const App: React.FC = () => {
     planModeActive,
     contextWindow,
     changedFileCount: changesQuery.data?.hasGitRepository ? changesQuery.data.files.length : null,
-    jobCount: jobs.length,
+    jobCount: showJobsTab ? jobs.length : null,
     activeInspectorTab: isInspectorOpen ? inspectorTab : null,
     browserRunning,
     computerActive,
@@ -1456,26 +1477,46 @@ export const App: React.FC = () => {
                     </span>
                   )}
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setInspectorOpen(!isInspectorOpen)}
-                  aria-label={inspectorToggleLabel}
-                  aria-expanded={isInspectorOpen}
-                  aria-controls={isInspectorOpen ? 'workspace-inspector' : undefined}
-                  aria-describedby={activeToolStatus ? 'workspace-control-status' : undefined}
-                  title={inspectorToggleLabel}
-                  className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-slate-800 bg-slate-900 p-1.5 text-slate-300 hover:bg-slate-800 hover:text-slate-100"
-                >
-                  {isInspectorOpen
-                    ? <PanelRightClose className="h-4 w-4" aria-hidden="true" />
-                    : <PanelRightOpen className="h-4 w-4" aria-hidden="true" />}
-                  {browserRunning && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />}
-                  {computerActive && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-rose-400" aria-hidden="true" />}
-                </button>
+                <div className="flex shrink-0 items-center gap-2">
+                  {executionPlan && (
+                    <button
+                      ref={executionToggleRef}
+                      type="button"
+                      className="inline-flex items-center gap-1.5 rounded-md border border-slate-800 bg-slate-900 p-1.5 text-slate-300 hover:bg-slate-800 hover:text-slate-100 aria-expanded:bg-slate-800 @min-[72rem]:hidden"
+                      aria-label={executionLabel}
+                      title={executionLabel}
+                      aria-controls="conversation-sidebar"
+                      aria-expanded={executionOpen}
+                      onClick={() => setOpenExecutionFor(executionOpen ? null : executionScope)}
+                    >
+                      <ListTodo className="h-4 w-4" aria-hidden="true" />
+                      <span className="hidden @min-[30rem]:inline">{executionLabel}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setInspectorOpen(!isInspectorOpen)}
+                    aria-label={inspectorToggleLabel}
+                    aria-expanded={isInspectorOpen}
+                    aria-controls={isInspectorOpen ? 'workspace-inspector' : undefined}
+                    aria-describedby={activeToolStatus ? 'workspace-control-status' : undefined}
+                    title={inspectorToggleLabel}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-slate-800 bg-slate-900 p-1.5 text-slate-300 hover:bg-slate-800 hover:text-slate-100"
+                  >
+                    {isInspectorOpen
+                      ? <PanelRightClose className="h-4 w-4" aria-hidden="true" />
+                      : <PanelRightOpen className="h-4 w-4" aria-hidden="true" />}
+                    {browserRunning && <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" aria-hidden="true" />}
+                    {computerActive && <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-rose-400" aria-hidden="true" />}
+                  </button>
+                </div>
                 {activeToolStatus && <span id="workspace-control-status" className="sr-only">{activeToolStatus}</span>}
               </div>
 
-              <div className="conversation-layout grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)]">
+              <div
+                data-has-sidebar={hasConversationSidebar || undefined}
+                className="conversation-layout relative grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)]"
+              >
                 <div className="@container flex min-h-0 min-w-0 flex-col">
                   <ChatView
                     sessionId={activeSessionId}
@@ -1491,11 +1532,7 @@ export const App: React.FC = () => {
                     pendingBusinessApprovals={pendingBusinessApprovals}
                     pendingBrowserApprovals={pendingBrowserApprovals}
                     pendingComputerApprovals={pendingComputerApprovals}
-                    currentPlan={currentPlan}
-                    jobs={jobs}
-                    verificationReceipts={verificationReceipts}
-                    workerBar={workerBar}
-                    executionBackend={systemStatusQuery.data?.executionBackend ?? executionSettingsQuery.data?.backend ?? null}
+                    hasCurrentPlan={Boolean(currentPlan)}
                     controlPlaneAvailable={controlPlaneAvailable}
                     workMode={activeWorkMode}
                     planModeActive={planModeActive}
@@ -1511,14 +1548,8 @@ export const App: React.FC = () => {
                     onBusinessApprovalResolved={(approvalId) => removeBusinessApproval(approvalId)}
                     onBrowserApprovalResolved={(approvalId) => removeBrowserApproval(approvalId)}
                     onComputerApprovalResolved={(approvalId) => removeComputerApproval(approvalId)}
-                    onPlanActionSubmitted={() =>
-                      void reconcileSession('plan_action', {
-                        onCursorSynced: (eid, epoch) => sseRef.current?.updateCursor(eid, epoch),
-                      })
-                    }
                     onConfirmExitPlanMode={handleExitPlanMode}
                     onDismissPlanModeExitRequest={dismissPlanModeExitRequest}
-                    onVerifyJob={handleVerifyJob}
                     onSwitchManaged={() => void window.codexflow.switchToManaged()}
                     searchOpen={chatSearchOpen}
                     searchFocusNonce={chatSearchFocusNonce}
@@ -1551,7 +1582,41 @@ export const App: React.FC = () => {
                     onOpenDailyAssistant={handleOpenDailyAssistant}
                   />
                 </div>
-                {primaryView === 'chat' && <ConversationOverview {...overview} />}
+                {primaryView === 'chat' && hasConversationSidebar && (
+                  <div
+                    ref={executionRailRef}
+                    id="conversation-sidebar"
+                    tabIndex={-1}
+                    data-execution-open={executionOpen || undefined}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Escape' && executionOpen && executionToggleRef.current?.getClientRects().length) {
+                        event.stopPropagation();
+                        setOpenExecutionFor(null);
+                        executionToggleRef.current.focus();
+                      }
+                    }}
+                    className="conversation-sidebar min-h-0 min-w-0 flex-col gap-4 p-4 focus:outline-none"
+                  >
+                    {showOverview && <ConversationOverview {...overview} />}
+                    {activeSessionId && executionPlan && (
+                      <PlanApprovalCard
+                        key={executionScope}
+                        sessionId={activeSessionId}
+                        conversationId={activeConversationId}
+                        plan={executionPlan}
+                        jobs={jobs}
+                        executionBackend={executionBackend}
+                        controlPlaneAvailable={controlPlaneAvailable}
+                        onSubmitted={() =>
+                          void reconcileSession('plan_action', {
+                            onCursorSynced: (eid, epoch) => sseRef.current?.updateCursor(eid, epoch),
+                          })
+                        }
+                        onRequestSwitchManaged={() => void window.codexflow.switchToManaged()}
+                      />
+                    )}
+                  </div>
+                )}
               </div>
           </div>
         </main>
@@ -1560,6 +1625,7 @@ export const App: React.FC = () => {
           open={isInspectorOpen}
           activeTab={inspectorTab}
           workMode={activeWorkMode}
+          showJobsTab={showJobsTab}
           auth={auth}
           sessionId={activeSessionId}
           workspacePath={activeWorkspacePath}
@@ -1572,7 +1638,7 @@ export const App: React.FC = () => {
           changesError={changesQuery.error instanceof Error ? changesQuery.error.message : changesQuery.error ? String(changesQuery.error) : null}
           jobs={jobs}
           verificationReceipts={verificationReceipts}
-          executionBackend={systemStatusQuery.data?.executionBackend ?? executionSettingsQuery.data?.backend ?? null}
+          executionBackend={executionBackend}
           browserState={browserState}
           computerState={computerState}
           controlPlaneAvailable={controlPlaneAvailable}

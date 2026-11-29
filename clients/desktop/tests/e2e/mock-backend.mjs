@@ -47,6 +47,7 @@ process.stdin.on('end', () => {
     epoch: `epoch-${process.pid}`,
     seq: 1,
     messages: [],
+    currentPlan: null,
     conversations: [],
     pendingApprovals: [],
     jobs: [],
@@ -70,6 +71,7 @@ process.stdin.on('end', () => {
       if (existsSync(stateFile)) {
         const disk = JSON.parse(readFileSync(stateFile, 'utf-8'));
         state.messages = disk.messages || [];
+        state.currentPlan = disk.currentPlan || null;
         state.jobs = disk.jobs || [];
         state.rules = disk.rules || state.rules;
         state.seq = Number(disk.seq || 10) + 10;
@@ -104,6 +106,7 @@ process.stdin.on('end', () => {
         JSON.stringify({
           seq: state.seq,
           messages: state.messages,
+          currentPlan: state.currentPlan,
           jobs: state.jobs,
           rules: state.rules,
         }),
@@ -367,7 +370,7 @@ process.stdin.on('end', () => {
           activeConversationId: 'conv-1',
           messages: state.messages,
           pendingApprovals: state.pendingApprovals,
-          currentPlan: null,
+          currentPlan: state.currentPlan,
           taskListJson: null,
           activeToolResults: [],
           activeToolOutputs: [],

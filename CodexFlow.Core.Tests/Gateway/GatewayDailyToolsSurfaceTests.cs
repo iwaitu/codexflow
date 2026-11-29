@@ -200,6 +200,71 @@ public sealed class GatewayDailyToolsSurfaceTests : IDisposable
         Assert.DoesNotContain("apply_patch", capturedRound1Tools!, StringComparer.OrdinalIgnoreCase);
     }
 
+    [Theory]
+    [InlineData("exec_cmd")]
+    [InlineData("run_tests")]
+    public async Task DevelopmentMainSession_ToolSearchDoesNotExposeWorkerExecution(string toolName)
+    {
+        const string searchCallId = "worker-execution-search";
+        var toolsPerRound = new ConcurrentQueue<string[]>();
+        string? searchOutput = null;
+        var fakeExecutor = new FakeStreamingLlmExecutor((request, _) =>
+        {
+            toolsPerRound.Enqueue((request.Options?.Tools ?? []).OfType<AIFunction>().Select(t => t.Name).ToArray());
+            if (toolsPerRound.Count == 1)
+            {
+                return
+                [
+                    new ChatResponseUpdate(ChatRole.Assistant,
+                    [
+                        new FunctionCallContent(searchCallId, "tool_search", new Dictionary<string, object?> { ["query"] = toolName })
+                    ])
+                ];
+            }
+
+            searchOutput ??= request.Messages
+                .SelectMany(m => m.Contents.OfType<FunctionResultContent>())
+                .FirstOrDefault(result => result.CallId == searchCallId)?.Result?.ToString();
+            return [new ChatResponseUpdate(ChatRole.Assistant, "已检查工具。")];
+        });
+
+        await using var host = await StartGatewayHostAsync(fakeExecutor, planPermissionModeEnabled: false);
+        using var client = host.CreateNormalClient();
+        using var response = await client.PostAsync("/api/gateway/session?name=DevelopmentTools", null);
+        response.EnsureSuccessStatusCode();
+        var sessionId = (await response.Content.ReadFromJsonAsync<Dictionary<string, string>>())!["sessionId"];
+
+        using var scope = host.Services.CreateScope();
+        var processor = scope.ServiceProvider.GetRequiredService<IGatewayMessageProcessor>();
+        var sessionManager = scope.ServiceProvider.GetRequiredService<CodexSessionManager>();
+        var workspace = Directory.CreateDirectory(Path.Combine(_root, "ws-development"));
+        var session = await sessionManager.GetOrCreateSessionAsync(sessionId, LocalUser.Id, workspace.FullName, (Uri?)null);
+        session.CurrentStage = 3;
+        await sessionManager.UpdateSessionAsync(session);
+
+        await processor.ProcessAsync(
+            new GatewayMessage
+            {
+                Source = GatewayMessageSource.UserChat,
+                SessionId = sessionId,
+                UserId = LocalUser.Id,
+                Content = "检查当前回合的工具。"
+            },
+            _ => ValueTask.CompletedTask,
+            CancellationToken.None);
+
+        var rounds = toolsPerRound.ToArray();
+        Assert.True(rounds.Length >= 2);
+        Assert.Contains("spawn_worker", rounds[0], StringComparer.OrdinalIgnoreCase);
+        Assert.NotNull(searchOutput);
+        using var envelope = JsonDocument.Parse(searchOutput);
+        using var output = JsonDocument.Parse(envelope.RootElement.GetProperty("output").GetString()!);
+        var match = Assert.Single(output.RootElement.GetProperty("tools").EnumerateArray(),
+            row => string.Equals(row.GetProperty("name").GetString(), toolName, StringComparison.OrdinalIgnoreCase));
+        Assert.False(match.GetProperty("available_now").GetBoolean());
+        Assert.All(rounds, names => Assert.DoesNotContain(toolName, names, StringComparer.OrdinalIgnoreCase));
+    }
+
     private Task<P3TestHost> StartGatewayHostAsync(ILLMExecutor llmExecutor, bool planPermissionModeEnabled)
     {
         var globalSettings = Path.Combine(_root, "global-" + Guid.NewGuid().ToString("N"), "appsettings.json");

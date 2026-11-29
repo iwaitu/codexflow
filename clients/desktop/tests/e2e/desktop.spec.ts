@@ -1,5 +1,5 @@
 import { expect, test, _electron as electron } from '@playwright/test';
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +14,113 @@ function isPidAlive(pid: number): boolean {
     return false;
   }
 }
+
+test('The execution plan stays below the overview and remains accessible in a narrow window', async () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'codexflow-e2e-layout-'));
+  const mainEntry = resolve(currentDir, '../../out/main/index.js');
+  const stateFile = join(tempRoot, 'backend-state.json');
+  writeFileSync(stateFile, JSON.stringify({
+    currentPlan: {
+      planArtifactId: 'layout-plan',
+      version: '1',
+      markdownHash: 'layout-hash',
+      status: 'ReadyForApproval',
+      markdown: '这是右栏中的计划正文。',
+      tasks: [
+        { id: 'T1', title: '验证任务步骤的位置', status: 'Pending' },
+        ...Array.from({ length: 24 }, (_, i) => ({
+          id: `T${i + 2}`, title: `另外的执行任务 ${i + 2}`, status: 'Pending',
+        })),
+      ],
+    },
+    messages: [{
+      id: 'layout-reply',
+      role: 'assistant',
+      content: [
+        ...Array.from({ length: 45 }, (_, i) => `回复段落 ${i + 1}。`),
+        '这是 AI 回复的末尾。',
+      ].join('\n\n'),
+    }],
+    jobs: [{
+      jobId: 'layout-job',
+      sessionId: 'sess-mock-1',
+      jobType: 'ForgeWorker',
+      taskId: 'T1',
+      planArtifactId: 'layout-plan',
+      planVersion: '1',
+      planHash: 'layout-hash',
+      status: 'Completed',
+    }],
+  }));
+  const electronApp = await electron.launch({
+    args: [mainEntry, `--user-data-dir=${join(tempRoot, 'profile')}`],
+    env: {
+      ...process.env,
+      CODEXFLOW_BACKEND_BIN: resolve(currentDir, 'mock-backend.mjs'),
+      CODEXFLOW_DATA_DIR: join(tempRoot, 'host-data'),
+      MOCK_STATE_FILE: stateFile,
+    },
+  });
+
+  try {
+    const page = await electronApp.firstWindow();
+    await page.setViewportSize({ width: 2400, height: 900 });
+
+    const sidebar = page.locator('#conversation-sidebar');
+    const overview = sidebar.getByRole('complementary', { name: '会话概览' });
+    const plan = sidebar.getByRole('region', { name: '执行计划' });
+    const chat = page.locator('.conversation-scroll');
+    await expect(overview).toBeVisible();
+    await expect(plan.getByText('验证任务步骤的位置', { exact: false })).toBeVisible();
+    await expect(plan.getByText('Completed', { exact: true })).toBeVisible();
+    await expect(plan.getByText(/^后台作业/)).toHaveCount(0);
+    await expect(chat.getByTestId('plan-approval-card')).toHaveCount(0);
+    const overviewBox = (await overview.boundingBox())!;
+    const planBox = (await plan.boundingBox())!;
+    const chatBox = (await chat.boundingBox())!;
+    const composerBox = (await page.getByPlaceholder(/输入任务或指令/).boundingBox())!;
+    expect(planBox.y - (overviewBox.y + overviewBox.height)).toBeGreaterThanOrEqual(12);
+    expect(planBox.x).toBe(overviewBox.x);
+    expect(planBox.width).toBe(overviewBox.width);
+    expect(planBox.width).toBeGreaterThanOrEqual(360);
+    expect(composerBox.width).toBeLessThanOrEqual(896);
+    expect(chatBox.x + chatBox.width).toBeLessThan(planBox.x);
+    await chat.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+    await expect(chat.getByText('这是 AI 回复的末尾。')).toBeInViewport();
+    expect((await plan.boundingBox())?.y).toBe(planBox.y);
+    const chatScrollTop = await chat.evaluate((node) => node.scrollTop);
+    expect(await plan.evaluate((node) => {
+      node.scrollTop = node.scrollHeight;
+      return node.scrollTop;
+    })).toBeGreaterThan(0);
+    expect((await overview.boundingBox())?.y).toBe(overviewBox.y);
+    expect(await chat.evaluate((node) => node.scrollTop)).toBe(chatScrollTop);
+    await plan.evaluate((node) => { node.scrollTop = 0; });
+
+    await overview.getByRole('button', { name: /^作业/ }).click();
+    const inspector = page.getByTestId('workspace-inspector');
+    await expect(inspector.getByTestId('job-panel-item-layout-job')).toBeVisible();
+    await expect(overview).toBeHidden();
+    await expect(plan).toBeVisible();
+    await page.getByRole('button', { name: '收起右侧栏' }).click();
+    await expect(overview).toBeVisible();
+
+    await page.setViewportSize({ width: 1000, height: 720 });
+    const toggle = page.getByRole('button', { name: '执行计划', exact: true });
+    await expect(sidebar).toBeHidden();
+    await toggle.click();
+    await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(plan.getByRole('button', { name: '批准并执行' })).toBeEnabled();
+    await plan.getByText('计划正文', { exact: true }).click();
+    await expect(plan.getByText('这是右栏中的计划正文。')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(sidebar).toBeHidden();
+    await expect(toggle).toBeFocused();
+  } finally {
+    await electronApp.close();
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
 
 test('Electron MVP cold start, security isolation, permission rule revoke, approval flow, crash & snapshot recovery, and clean process-tree shutdown', async () => {
   const tempRoot = mkdtempSync(join(tmpdir(), 'codexflow-e2e-'));
@@ -50,6 +157,7 @@ test('Electron MVP cold start, security isolation, permission rule revoke, appro
     page.on('pageerror', (err) => {
       pageErrors.push(err.message);
     });
+    await page.setViewportSize({ width: 1100, height: 800 });
     await page.waitForLoadState('domcontentloaded');
 
     // 1. Verify renderer has NO controlToken anywhere on window or bridge response, and baseUrl is pinned proxy
@@ -90,7 +198,11 @@ test('Electron MVP cold start, security isolation, permission rule revoke, appro
     await page.getByRole('button', { name: '允许一次' }).click();
 
     await expect(page.getByText('命令已批准并在本地执行完成。').first()).toBeVisible({ timeout: 10_000 });
-    await expect(page.getByTestId('unverified-isolation-badge').first()).toBeVisible();
+    await page.getByRole('button', { name: '打开右侧栏' }).click();
+    const jobInspector = page.getByTestId('workspace-inspector');
+    await jobInspector.getByRole('button', { name: /^作业/ }).click();
+    await expect(jobInspector.getByTestId('unverified-isolation-badge')).toBeVisible();
+    await page.getByRole('button', { name: '收起右侧栏' }).click();
 
     // 4. B7: Manual restart via IPC kills previous backend + grandchild cleanly WITHOUT spawning duplicate instances
     await page.evaluate(async () => {
