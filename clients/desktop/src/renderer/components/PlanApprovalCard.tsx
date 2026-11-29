@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Check, FileText, Play, X } from 'lucide-react';
-import type { SessionPlan } from '../lib/apiClient';
+import type { BackgroundJob, SessionPlan } from '../lib/apiClient';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { VerificationBadge } from './VerificationBadge';
 
@@ -8,6 +8,7 @@ interface PlanApprovalCardProps {
   sessionId: string;
   conversationId: string | null;
   plan: SessionPlan;
+  jobs?: readonly BackgroundJob[];
   executionBackend: string | null;
   controlPlaneAvailable: boolean;
   onSubmitted: () => void;
@@ -18,6 +19,7 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = ({
   sessionId,
   conversationId,
   plan,
+  jobs = [],
   executionBackend,
   controlPlaneAvailable,
   onSubmitted,
@@ -25,9 +27,22 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = ({
 }) => {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [repairConsent, setRepairConsent] = useState<string | null>(null);
 
   const isActionable = plan.status === 'ReadyForApproval' || plan.status === 'Approved';
   const isLocal = executionBackend === 'Local';
+  const planIdentity = `${plan.planArtifactId}/${plan.version}/${plan.markdownHash}`;
+  const executionStatusByTask = new Map<string, string>();
+  // The session job list is ordered by creation time, newest first.
+  for (const job of jobs) {
+    if (
+      job.taskId && job.status && job.sessionId === sessionId &&
+      job.planArtifactId === plan.planArtifactId && job.planVersion === plan.version &&
+      job.planHash === plan.markdownHash && !executionStatusByTask.has(job.taskId)
+    ) {
+      executionStatusByTask.set(job.taskId, job.status);
+    }
+  }
 
   const submitAction = async (
     action: 'approve' | 'reject' | 'execute' | 'planOnly',
@@ -53,6 +68,8 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = ({
           planHash: plan.markdownHash,
           idempotencyKey: `${plan.planArtifactId}-${plan.version}-${action}-${Date.now()}`,
           startExecution,
+          allowCompatibleDependencyRemediation:
+            action === 'approve' && executionBackend === 'Docker' && repairConsent === planIdentity ? true : undefined,
         },
       });
       if (!res.ok) {
@@ -100,7 +117,7 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = ({
                 {t.title}
               </span>
               <span className="ml-2 shrink-0 rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-300">
-                {t.status}
+                {executionStatusByTask.get(t.id) ?? t.status}
               </span>
             </div>
           ))}
@@ -108,6 +125,18 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = ({
       )}
 
       {error && <div className="mt-2 text-xs text-rose-300">{error}</div>}
+
+      {plan.status === 'ReadyForApproval' && controlPlaneAvailable && executionBackend === 'Docker' && (
+        <label className="mt-3 flex items-start gap-2 text-xs text-slate-300">
+          <input
+            type="checkbox"
+            checked={repairConsent === planIdentity}
+            disabled={submitting}
+            onChange={(event) => setRepairConsent(event.target.checked ? planIdentity : null)}
+          />
+          允许自动应用兼容的 npm 补丁，仅修改计划允许的锁文件
+        </label>
+      )}
 
       {isActionable && (
         <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-indigo-500/20 pt-3">

@@ -916,15 +916,30 @@ function reduceSseEvent(
       return;
 
     case 'system_message': {
+      if (evtData.noticeType === 'artifact_remediation') {
+        refreshSessionJobs(get);
+        return;
+      }
       const content = String(evtData.content ?? evtData.text ?? '');
+      const isArtifactVerification = evtData.noticeType === 'artifact_verification';
+      if (isArtifactVerification) {
+        refreshSessionJobs(get);
+        if (evtData.conversationId !== get().activeConversationId) {
+          return;
+        }
+      }
       if (content) {
-        set((s) => ({
+        const id = isArtifactVerification && typeof evtData.messageId === 'string'
+          ? evtData.messageId
+          : `sys-${evt.id ?? Date.now()}`;
+        set((s) => s.messages.some((message) => message.id === id) ? s : ({
           messages: [
             ...s.messages,
             {
-              id: `sys-${evt.id ?? Date.now()}`,
+              id,
               role: 'system',
               content,
+              ...(isArtifactVerification ? { messageType: 'notification' } : {}),
               createdUtc: new Date().toISOString(),
             },
           ],

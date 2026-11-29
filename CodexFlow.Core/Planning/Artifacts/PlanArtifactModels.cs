@@ -104,6 +104,9 @@ public static class ApprovalArguments
 {
     /// <summary>Set from the authenticated structured approve action; see <see cref="PlanApprovalRecord.AcceptsExistingDependencyDebt"/>.</summary>
     public const string AcceptExistingDependencyDebt = "accept_existing_dependency_debt";
+    internal const string AllowCompatibleDependencyRemediation = "allow_compatible_dependency_remediation";
+    // Identity comparison keeps JSON/model tool arguments from granting consent on any tool entry point.
+    internal static object CompatibleDependencyRemediationConsent { get; } = new();
 }
 
 public sealed class PlanApprovalRecord
@@ -127,6 +130,8 @@ public sealed class PlanApprovalRecord
     /// covers anything the change itself introduces. Stored inside the approval, so it is bound to this plan hash and version.
     /// </summary>
     public bool AcceptsExistingDependencyDebt { get; set; }
+    /// <summary>Opt-in for scoped compatible dependency repair after isolated verification. Bound to this approval.</summary>
+    public bool AllowsCompatibleDependencyRemediation { get; set; }
 }
 
 public sealed class PlanProjectionRecord

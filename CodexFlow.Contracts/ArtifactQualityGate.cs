@@ -38,7 +38,7 @@ public static class ArtifactQualityGate
             receipt.VerificationProjects is { Count: > 0 } && receipt.VerificationProjects.All(path => !string.IsNullOrWhiteSpace(path)) &&
             receipt.Commands is { Count: 3 } && new[] { "restore", "build", "test" }.All(stage =>
                 receipt.Commands.Count(command => command is not null && command.Stage == stage && command.ExitCode == 0 && command.Status == "Completed" &&
-                    command.Arguments is { Count: > 1 } && command.Arguments[0] == "dotnet" && command.Arguments[1] == stage &&
+                    MatchesStageCommand(receipt.VerificationProjects, stage, command.Arguments) &&
                     command.OutputHash is { Length: 64 } && command.OutputHash.All(Uri.IsHexDigit) &&
                     command.IsolationEvidence is { Length: > 0 } &&
                     command.IsolationEvidence.Split(';', StringSplitOptions.TrimEntries).Contains("image=" + receipt.VerificationImageId, StringComparer.Ordinal) &&
@@ -68,6 +68,39 @@ public static class ArtifactQualityGate
             !string.IsNullOrWhiteSpace(audit.Scanner) && !string.IsNullOrWhiteSpace(audit.ScannerVersion) &&
             audit.CompletedAtUtc != default && receipt.CompletedAtUtc >= audit.CompletedAtUtc;
     }
+
+    private static bool MatchesStageCommand(IReadOnlyList<string> projects, string stage, IReadOnlyList<string>? args)
+    {
+        if (projects is not [NodeArtifactVerificationCommands.Project])
+            return args is { Count: > 1 } && args[0] == "dotnet" && args[1] == stage;
+        if (args is null) return false;
+        return stage switch
+        {
+            "restore" => args.SequenceEqual(NodeArtifactVerificationCommands.Restore(), StringComparer.Ordinal),
+            "build" => args.SequenceEqual(NodeArtifactVerificationCommands.Build(), StringComparer.Ordinal),
+            "test" => args.SequenceEqual(NodeArtifactVerificationCommands.Test(useNodeTests: true), StringComparer.Ordinal) ||
+                      args.SequenceEqual(NodeArtifactVerificationCommands.Test(useNodeTests: false), StringComparer.Ordinal),
+            _ => false
+        };
+    }
+}
+
+/// <summary>The Node acceptance commands that a trusted isolated verifier records as evidence.</summary>
+public static class NodeArtifactVerificationCommands
+{
+    public const string Project = "package.json";
+    public const string ResultsDirectory = ".codex-verification-results";
+    public const string JestReport = ResultsDirectory + "/jest.json";
+    public const string NodeReport = ResultsDirectory + "/node.tap";
+
+    public static string[] Restore() => ["sh", "-c",
+        "cp -r /npm-cache /tmp/npm-cache && npm ci --offline --ignore-scripts --no-audit --no-fund --cache /tmp/npm-cache"];
+
+    public static string[] Build() => ["npm", "run", "build", "--if-present"];
+
+    public static string[] Test(bool useNodeTests) => useNodeTests
+        ? ["sh", "-c", "node --test --test-reporter=tap -- 'tests/**/*.test.{mjs,cjs}' > " + NodeReport]
+        : ["npx", "--no-install", "jest", "--ci", "--json", "--outputFile=" + JestReport];
 }
 
 // Persisted receipt hashes depend on the default JSON encoding and manifest property order.

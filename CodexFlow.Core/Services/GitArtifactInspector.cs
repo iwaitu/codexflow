@@ -355,6 +355,26 @@ public sealed class GitArtifactInspector
 
     private static bool IsCommit(string? value) => value is { Length: 40 or 64 } && value.All(Uri.IsHexDigit);
 
+    internal async Task<string?> TryReadRegularFileAtCommitAsync(
+        string repository, string commit, string path, CancellationToken ct)
+    {
+        if (!IsCommit(commit)) return null;
+        var entry = await GitAsync(repository, ["--literal-pathspecs", "ls-tree", "-z", commit, "--", path], ct)
+            .ConfigureAwait(false);
+        if ((!entry.StartsWith("100644 ", StringComparison.Ordinal) && !entry.StartsWith("100755 ", StringComparison.Ordinal)) ||
+            !TryParseBlobEntry(entry, path, out var objectId)) return null;
+        return await GitAsync(repository, ["cat-file", "blob", objectId], ct).ConfigureAwait(false);
+    }
+
+    internal async Task<bool> HasPathAtCommitAsync(string repository, string commit, string path, CancellationToken ct)
+        => IsCommit(commit) && (await GitAsync(repository, ["--literal-pathspecs", "ls-tree", "-z", commit, "--", path], ct)
+            .ConfigureAwait(false)).Length != 0;
+
+    internal async Task<bool> HasDirectParentAsync(string repository, string commit, string parent, CancellationToken ct)
+        => IsCommit(commit) && IsCommit(parent) &&
+           (await GitAsync(repository, ["rev-list", "--parents", "-n", "1", commit], ct).ConfigureAwait(false)).Trim()
+               == $"{commit} {parent}";
+
     private static async Task<string> GitAsync(string path, IReadOnlyList<string> arguments, CancellationToken ct)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);

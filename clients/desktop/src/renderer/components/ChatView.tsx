@@ -641,6 +641,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
             sessionId={sessionId}
             conversationId={conversationId}
             plan={currentPlan}
+            jobs={jobs}
             executionBackend={executionBackend}
             controlPlaneAvailable={controlPlaneAvailable}
             onSubmitted={onPlanActionSubmitted}
@@ -661,6 +662,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
           <div className="text-xs font-medium text-slate-300">后台作业 ({jobs.length})</div>
           {jobs.map((job) => {
             const jobId = job.jobId ?? '';
+            const isRepair = job.jobType === 'ArtifactDependencyRepair';
+            const isReverification = job.jobType === 'ArtifactDependencyReverification';
+            const jobLabel = isRepair ? '依赖补修' : isReverification ? '补修产物复验' : job.taskId || jobId;
             const receipt = jobId ? verificationReceipts[jobId] : undefined;
             const rawKind = resolveJobVerificationKind(job, receipt);
             const badgeKind =
@@ -674,17 +678,21 @@ export const ChatView: React.FC<ChatViewProps> = ({
               >
                 <div className="flex flex-wrap items-center gap-2">
                   <CheckCircle2 className="h-3.5 w-3.5 text-slate-400" />
-                  <span className="font-mono text-slate-200">{job.taskId || jobId}</span>
+                  <span className="font-mono text-slate-200">{jobLabel}</span>
                   <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[11px] text-slate-300">
                     {job.status}
                   </span>
-                  {(job.status === 'Completed' || job.status === 'Failed' || Boolean(receipt)) && (
+                  {!isReverification && (job.status === 'Completed' || job.status === 'Failed' || Boolean(receipt)) && (
                     <VerificationBadge
                       kind={badgeKind}
-                      notice={receipt?.verificationNotice || receipt?.message || job.verification?.summary}
+                      notice={job.artifactVerification?.summary || receipt?.verificationNotice || receipt?.message || job.verification?.summary}
                     />
                   )}
                 </div>
+
+                {(isRepair || isReverification) && job.summary && (
+                  <p className="mt-1 basis-full text-slate-300">{job.summary}</p>
+                )}
 
                 {job.status === 'Running' && (
                   <div className="min-w-0 basis-full">

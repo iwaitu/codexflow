@@ -8,13 +8,18 @@ using System.Xml.Linq;
 using CodexFlow.Application.Jobs;
 using CodexFlow.Contracts;
 using CodexFlow.Core.Execution;
+using CodexFlow.Core.Gateway;
 using CodexFlow.Core.Services;
+using CodexFlow.Domain.Chat;
 using CodexFlow.Domain.Jobs;
 using CodexFlow.Services.ArtifactAudit;
 using CodexFlow.Services.Verification;
 using CodexFlow.Core.Abstractions;
 using CodexFlow.Core.Planning.Artifacts;
 using Microsoft.Extensions.Options;
+using Newtonsoft.Json;
+using Newtonsoft.Json.Linq;
+using JsonException = System.Text.Json.JsonException;
 
 namespace CodexFlow.Services.Background;
 
@@ -23,7 +28,9 @@ public sealed class ForgeArtifactVerificationService(
     IWorkerJobStore storage, IGatewayChatStore chat, IIsolatedExecutionService execution, IConfiguration configuration, IArtifactAuditService auditService,
     IPlanArtifactStore planStore, ILogger<ForgeArtifactVerificationService>? logger = null, ISessionStore? runtimeSessions = null,
     IDependencyRiskScanService? dependencyScan = null, IEnumerable<IProjectVerifier>? projectVerifiers = null,
-    IOptionsMonitor<ExecutionOptions>? executionOptions = null)
+    IOptionsMonitor<ExecutionOptions>? executionOptions = null, IJobOutcomeStore? jobOutcomes = null,
+    ICodexGateway? gateway = null, IOutboxSignal? outboxSignal = null,
+    ArtifactDependencyRemediationJobs? remediationJobs = null)
     : IForgeArtifactVerificationService
 {
     private readonly IReadOnlyList<IProjectVerifier> _projectVerifiers =
@@ -61,16 +68,22 @@ public sealed class ForgeArtifactVerificationService(
         var jobs = await storage.ReadSessionJobsAsync(request.SessionId, ct);
         var job = jobs.SingleOrDefault(x => x.JobId == request.JobId);
         if (job is null) return Failed("ArtifactNotFound");
-        if (!CodexFlow.Core.Workers.WorkerJobTypes.TryResolveWorkerType(job.JobType, out var type) ||
-            type != CodexFlow.Core.Protocols.WorkerType.Forge) return Failed("ArtifactJobTypeMismatch");
+        var supplemental = job.JobType == ArtifactDependencyRemediationJobs.RepairType;
+        if (!supplemental && (!CodexFlow.Core.Workers.WorkerJobTypes.TryResolveWorkerType(job.JobType, out var type) ||
+            type != CodexFlow.Core.Protocols.WorkerType.Forge)) return Failed("ArtifactJobTypeMismatch");
         if (job.Status != BackgroundJobStatus.Completed) return Failed("ArtifactJobNotCompleted");
         var manifest = ForgeArtifactManifestFactory.ParseManifest(job.ResultPayloadJson);
         if (manifest is null) return Failed("LegacyUnverified");
         if (manifest.TaskId != (job.TaskId ?? job.JobId)) return Failed("ArtifactOwnershipMismatch");
+        var inspector = new GitArtifactInspector();
+        if (supplemental && (remediationJobs is null ||
+            await remediationJobs.ResolveForJobAsync(job, ArtifactDependencyRemediationJobs.RepairType, ct) is not { } repair ||
+            repair.Manifest.UserId != userId || !await ValidateSupplementalManifestAsync(manifest, repair, inspector, ct)))
+            return Failed("ArtifactRepairAuthorizationChanged");
         var receipt = new ForgeArtifactVerificationReceipt { Manifest = manifest, ManifestHash = GitArtifactInspector.ManifestHash(manifest) };
-        var planError = await ValidatePlanAsync(manifest, userId, jobs, ct);
+        var planError = await ValidatePlanAsync(manifest, userId, jobs, ct, supplemental);
         if (planError is not null) return Failed(planError, receipt);
-        var planJobs = LatestPlanJobs(jobs, manifest);
+        var planJobs = LatestPlanJobs(jobs, manifest, supplemental ? job.JobId : null);
         var completedForgeJobs = planJobs.Where(x => x.JobId != job.JobId && x.Status == BackgroundJobStatus.Completed &&
             CodexFlow.Core.Workers.WorkerJobTypes.TryResolveWorkerType(x.JobType, out var workerType) &&
             workerType == CodexFlow.Core.Protocols.WorkerType.Forge).ToArray();
@@ -81,7 +94,6 @@ public sealed class ForgeArtifactVerificationService(
         // A newer successful attempt must never be replaced with stale evidence.
         if (!planJobs.Any(x => x.JobId == job.JobId))
             return Failed("ArtifactSuperseded", receipt);
-        var inspector = new GitArtifactInspector();
         var selectedProjectUrl = session.ProjectUrl;
         if (runtimeSessions is not null)
         {
@@ -149,10 +161,11 @@ public sealed class ForgeArtifactVerificationService(
         var runner = new VerificationStageRunner(isolated, receipt, manifest.JobId, logger);
         var verificationFailure = await verifier.VerifyAsync(runner, ct);
         receipt = runner.Receipt;
-        if (verificationFailure is not null) return Failed(verificationFailure, receipt);
+        if (verificationFailure is not null) return await FinalizeAsync(Failed(verificationFailure, receipt));
         // Audit a fresh immutable snapshot, not the filesystem modified by the project's build/test code.
         var auditOpen = await execution.OpenSessionAsync(context, new(image, PinToBaseCommit: true), ct);
-        if (!auditOpen.Decision.IsAllowed || auditOpen.Session is null) return Failed(auditOpen.Decision.ReasonCode, receipt);
+        if (!auditOpen.Decision.IsAllowed || auditOpen.Session is null)
+            return await FinalizeAsync(Failed(auditOpen.Decision.ReasonCode, receipt));
         await using var auditSession = auditOpen.Session;
         if (auditSession.Layout.Backend == ExecutionBackend.Local)
         {
@@ -181,28 +194,138 @@ public sealed class ForgeArtifactVerificationService(
             UnauthorizedAccessException or ArgumentException or HttpRequestException)
         {
             // Preserve completed technical evidence when the independent security stage fails.
-            return Failed("ArtifactAuditError", receipt with { Audit = new() { State = ArtifactAuditState.Error } });
+            return await FinalizeAsync(Failed("ArtifactAuditError", receipt with { Audit = new() { State = ArtifactAuditState.Error } }));
         }
         receipt = receipt with { Audit = audit };
         if (audit.State == ArtifactAuditState.Pass &&
             (audit.ReviewedPaths is null || !audit.ReviewedPaths.Order(StringComparer.Ordinal).SequenceEqual(reviewPaths, StringComparer.Ordinal)))
-            return Failed("ArtifactAuditCoverageIncomplete", receipt);
-        error = await inspector.ValidateAsync(manifest, root, userId, request.SessionId, job.JobId, job.Attempt, parents, ct);
-        if (error is not null) return Failed(error, receipt with { IdentityVerified = false });
-        var currentJobs = await storage.ReadSessionJobsAsync(request.SessionId, ct);
-        var current = currentJobs.SingleOrDefault(x => x.JobId == job.JobId);
-        if (current is null || current.Attempt != job.Attempt || current.Status != BackgroundJobStatus.Completed || current.ResultPayloadJson != job.ResultPayloadJson)
-            return Failed("ArtifactAttemptChanged", receipt with { IdentityVerified = false });
-        planError = await ValidatePlanAsync(manifest, userId, currentJobs, ct);
-        if (planError is not null) return Failed(planError, receipt with { IdentityVerified = false });
-        var currentParents = LatestPlanJobs(currentJobs, manifest).Where(x => x.JobId != job.JobId && x.Status == BackgroundJobStatus.Completed &&
-            CodexFlow.Core.Workers.WorkerJobTypes.TryResolveWorkerType(x.JobType, out var workerType) &&
-            workerType == CodexFlow.Core.Protocols.WorkerType.Forge).ToArray();
-        if (currentParents.Length != completedForgeJobs.Length || currentParents.Any(parent => !completedForgeJobs.Any(original =>
-            original.JobId == parent.JobId && original.Attempt == parent.Attempt && original.ResultPayloadJson == parent.ResultPayloadJson)))
-            return Failed("ArtifactParentSetChanged", receipt with { IdentityVerified = false });
+            return await FinalizeAsync(Failed("ArtifactAuditCoverageIncomplete", receipt));
         receipt = receipt with { CompletedAtUtc = DateTimeOffset.UtcNow };
-        return ArtifactQualityGate.Passes(receipt, request.SessionId, request.JobId) ? receipt : Failed("SecurityGateNotPassed", receipt);
+        return await FinalizeAsync(ArtifactQualityGate.Passes(receipt, request.SessionId, request.JobId)
+            ? receipt
+            : Failed("SecurityGateNotPassed", receipt));
+
+        async Task<ForgeArtifactVerificationReceipt> FinalizeAsync(ForgeArtifactVerificationReceipt result)
+        {
+            var validationError = await inspector.ValidateAsync(manifest, root, userId, request.SessionId, job.JobId, job.Attempt, parents, ct);
+            if (validationError is not null) return Failed(validationError, result with { IdentityVerified = false });
+            var currentJobs = await storage.ReadSessionJobsAsync(request.SessionId, ct);
+            var current = currentJobs.SingleOrDefault(x => x.JobId == job.JobId);
+            if (current is null || current.Attempt != job.Attempt || current.Status != BackgroundJobStatus.Completed ||
+                !ArtifactVerificationRecord.HasSameWorkerResult(current.ResultPayloadJson, job.ResultPayloadJson))
+                return Failed("ArtifactAttemptChanged", result with { IdentityVerified = false });
+            if (supplemental && (remediationJobs is null ||
+                await remediationJobs.ResolveForJobAsync(current, ArtifactDependencyRemediationJobs.RepairType, ct) is null))
+                return Failed("ArtifactRepairAuthorizationChanged", result with { IdentityVerified = false });
+            var currentPlanError = await ValidatePlanAsync(manifest, userId, currentJobs, ct, supplemental);
+            if (currentPlanError is not null) return Failed(currentPlanError, result with { IdentityVerified = false });
+            var currentParents = LatestPlanJobs(currentJobs, manifest, supplemental ? job.JobId : null).Where(x => x.JobId != job.JobId && x.Status == BackgroundJobStatus.Completed &&
+                CodexFlow.Core.Workers.WorkerJobTypes.TryResolveWorkerType(x.JobType, out var workerType) &&
+                workerType == CodexFlow.Core.Protocols.WorkerType.Forge).ToArray();
+            if (currentParents.Length != completedForgeJobs.Length || currentParents.Any(parent => !completedForgeJobs.Any(original =>
+                original.JobId == parent.JobId && original.Attempt == parent.Attempt &&
+                ArtifactVerificationRecord.HasSameWorkerResult(original.ResultPayloadJson, parent.ResultPayloadJson))))
+                return Failed("ArtifactParentSetChanged", result with { IdentityVerified = false });
+
+            var record = ArtifactVerificationRecord.Create(result);
+            if (supplemental && result.FailureCode is not null)
+                record = record with { Summary = record.Summary + " 自动补修到此结束，后续变更需要在主会话确认。" };
+            var previous = ArtifactVerificationRecord.Read(current.ResultPayloadJson);
+            if (previous?.Fingerprint == record.Fingerprint)
+                return previous.Receipt;
+            if (current.ResultPayloadJson != job.ResultPayloadJson)
+                return Failed("ArtifactVerificationSuperseded", result with { IdentityVerified = false });
+            return await RecordVerificationAsync(current, userId, record, ct);
+        }
+    }
+
+    private static async Task<bool> ValidateSupplementalManifestAsync(
+        ForgeArtifactManifest manifest, ArtifactDependencyRemediationJobs.AuthorizedRepair repair,
+        GitArtifactInspector inspector, CancellationToken ct)
+    {
+        var source = repair.Manifest;
+        if (manifest.BaseCommit != source.HeadCommit || manifest.ChangedPaths is not [NpmArtifactRepair.LockfilePath] ||
+            manifest.RepositoryIdentity != source.RepositoryIdentity ||
+            !manifest.ParentArtifactIds.Contains(source.ArtifactId, StringComparer.Ordinal) ||
+            !await inspector.HasDirectParentAsync(repair.Repository, manifest.HeadCommit, source.HeadCommit, ct))
+            return false;
+        var updated = await inspector.TryReadRegularFileAtCommitAsync(
+            repair.Repository, manifest.HeadCommit, NpmArtifactRepair.LockfilePath, ct);
+        return updated is not null && repair.Target.AcceptsOutput(repair.OriginalLock, updated);
+    }
+
+    private async Task<ForgeArtifactVerificationReceipt> RecordVerificationAsync(
+        BackgroundJob job, string userId, ArtifactVerificationRecord record, CancellationToken ct)
+    {
+        var manifest = record.Receipt.Manifest!;
+        var recordJson = record.Serialize();
+        var payload = ArtifactVerificationRecord.Attach(job.ResultPayloadJson!, recordJson);
+        var entry = new OutboxEvent
+        {
+            EventType = ArtifactVerificationRecord.EventType,
+            JobId = job.JobId,
+            SessionId = manifest.SessionId,
+            TaskId = job.TaskId,
+            Payload = recordJson,
+            OccurredAtUtc = record.Receipt.CompletedAtUtc.UtcDateTime
+        };
+        var conversationId = jobOutcomes is null ? null
+            : await jobOutcomes.FindAnnouncementConversationAsync(manifest.SessionId, userId, null, ct);
+        var taskLabel = job.TaskId is { Length: > 0 and <= 40 } taskId &&
+            taskId.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-') ? $"任务 {taskId}" : $"作业 {job.JobId}";
+        var notification = string.IsNullOrEmpty(conversationId) ? null : new IvilsonChatMessage
+        {
+            ConversationId = conversationId,
+            AiContent = $"{taskLabel} · {record.Summary}",
+            UserContent = string.Empty,
+            MessageType = "notification",
+            NotificationMeta = new JObject
+            {
+                ["event_type"] = ArtifactVerificationRecord.NoticeType,
+                ["job_id"] = job.JobId,
+                ["commit"] = manifest.HeadCommit,
+                ["failure_code"] = record.Receipt.FailureCode
+            }.ToString(Formatting.None),
+            Created = entry.OccurredAtUtc
+        };
+        var written = await storage.TryRecordArtifactVerificationAsync(
+            job, payload, entry, notification, userId, ct);
+        if (!written.Saved)
+        {
+            var latest = (await storage.FindContinuationAsync(job.JobId, ct))?.Job;
+            if (latest?.Status == BackgroundJobStatus.Completed && latest.Attempt == job.Attempt &&
+                latest.SessionId == job.SessionId &&
+                ArtifactVerificationRecord.HasSameWorkerResult(latest.ResultPayloadJson, job.ResultPayloadJson) &&
+                ArtifactVerificationRecord.Read(latest.ResultPayloadJson) is { } saved &&
+                saved.Fingerprint == record.Fingerprint)
+                return saved.Receipt;
+            return Failed("ArtifactVerificationSuperseded", record.Receipt with { IdentityVerified = false });
+        }
+        outboxSignal?.Pulse();
+
+        if (gateway is not null)
+        {
+            try
+            {
+                await gateway.PublishEventAsync(manifest.SessionId, new GatewaySseEvent
+                {
+                    Type = GatewaySseEventType.SystemMessage,
+                    Payload = new Dictionary<string, object?>
+                    {
+                        ["noticeType"] = ArtifactVerificationRecord.NoticeType,
+                        ["jobId"] = job.JobId,
+                        ["content"] = written.NotificationSaved ? notification!.AiContent : string.Empty,
+                        ["messageId"] = written.NotificationSaved ? notification!.Id + "_n" : null,
+                        ["conversationId"] = written.NotificationSaved ? notification!.ConversationId : null
+                    }
+                }, CancellationToken.None);
+            }
+            catch (Exception ex)
+            {
+                logger?.LogWarning(ex, "Verification was saved but live delivery failed for job {JobId}", job.JobId);
+            }
+        }
+        return record.Receipt;
     }
 
     private static async Task<IReadOnlyDictionary<string, IReadOnlyList<CodexFlow.Core.Services.ChangedLineRange>>?> ResolveChangedLinesAsync(
@@ -243,7 +366,7 @@ public sealed class ForgeArtifactVerificationService(
         result.Decision.IsAllowed && result.Status == IsolatedCommandStatus.Completed && result.ExitCode == 0 && !result.Truncated;
 
     private async Task<string?> ValidatePlanAsync(ForgeArtifactManifest manifest, string userId,
-        IReadOnlyList<BackgroundJob> jobs, CancellationToken ct)
+        IReadOnlyList<BackgroundJob> jobs, CancellationToken ct, bool supplemental = false)
     {
         if (string.IsNullOrWhiteSpace(manifest.PlanArtifactId) || string.IsNullOrWhiteSpace(manifest.PlanVersion) ||
             string.IsNullOrWhiteSpace(manifest.PlanHash) || manifest.RequiredTaskIds is not { Count: > 0 })
@@ -257,11 +380,15 @@ public sealed class ForgeArtifactVerificationService(
             plan.Status is PlanArtifactStatus.Rejected or PlanArtifactStatus.Superseded or PlanArtifactStatus.Failed or
                 PlanArtifactStatus.Draft or PlanArtifactStatus.NeedsClarification or PlanArtifactStatus.ReadyForApproval)
             return "ArtifactPlanNotApproved";
-        var required = plan.Tasks.Select(x => x.Id).Order(StringComparer.Ordinal).ToArray();
+        var required = (supplemental ? plan.Tasks.Select(x => x.Id).Append(manifest.TaskId) : plan.Tasks.Select(x => x.Id))
+            .Order(StringComparer.Ordinal).ToArray();
         if (required.Length == 0 || required.Any(string.IsNullOrWhiteSpace) || required.Distinct(StringComparer.Ordinal).Count() != required.Length ||
             !required.SequenceEqual(manifest.RequiredTaskIds.Order(StringComparer.Ordinal), StringComparer.Ordinal) ||
             !required.Contains(manifest.TaskId, StringComparer.Ordinal)) return "ArtifactPlanTaskMismatch";
-        var latest = LatestPlanJobs(jobs, manifest);
+        var latest = LatestPlanJobs(jobs, manifest, supplemental ? manifest.JobId : null);
+        if (supplemental && !latest.Any(job => job.JobId == manifest.JobId && job.Status == BackgroundJobStatus.Completed &&
+            job.JobType == ArtifactDependencyRemediationJobs.RepairType))
+            return "ArtifactPlanIncomplete";
         return plan.Tasks.Any(task => !latest.Any(x => x.TaskId == task.Id && x.Status == BackgroundJobStatus.Completed &&
             CodexFlow.Core.Workers.WorkerJobTypes.TryResolveWorkerType(x.JobType, out var type) &&
             type == (CodexFlow.Core.Models.CodexTaskClassifier.IsAnalysisTask(task)
@@ -269,10 +396,12 @@ public sealed class ForgeArtifactVerificationService(
             ? "ArtifactPlanIncomplete" : null;
     }
 
-    private static BackgroundJob[] LatestPlanJobs(IReadOnlyList<BackgroundJob> jobs, ForgeArtifactManifest manifest) =>
+    internal static BackgroundJob[] LatestPlanJobs(
+        IReadOnlyList<BackgroundJob> jobs, ForgeArtifactManifest manifest, string? supplementalJobId = null) =>
         jobs.Where(job =>
         {
-            if (string.IsNullOrWhiteSpace(job.PayloadJson)) return false;
+            if (string.IsNullOrWhiteSpace(job.PayloadJson) ||
+                (ArtifactDependencyRemediationJobs.IsRemediationJob(job.JobType) && job.JobId != supplementalJobId)) return false;
             try
             {
                 using var payload = JsonDocument.Parse(job.PayloadJson);
@@ -376,7 +505,7 @@ public sealed class ForgeArtifactVerificationService(
 
     // The job payload is host-owned. It identifies the exact repository selected at dispatch; do not guess
     // by directory name or last-modified time when a session contains multiple clones.
-    private static async Task<string?> ResolveAuthorizedRepositoryAsync(string sessionRoot, string? projectUrl, string? payload,
+    internal static async Task<string?> ResolveAuthorizedRepositoryAsync(string sessionRoot, string? projectUrl, string? payload,
         GitArtifactInspector inspector, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(sessionRoot) || !Directory.Exists(sessionRoot)) return null;

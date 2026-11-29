@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { BackendConnectionPublicInfo, DesktopBridge } from '../../src/shared/ipc';
-import { apiClient } from '../../src/renderer/lib/apiClient';
+import { apiClient, type BackgroundJob, type SessionPlan } from '../../src/renderer/lib/apiClient';
 import { parseUnifiedDiff } from '../../src/renderer/lib/diffParser';
 import { PlanApprovalCard } from '../../src/renderer/components/PlanApprovalCard';
 import { CodexFlowBrand } from '../../src/renderer/components/CodexFlowBrand';
@@ -396,6 +396,98 @@ describe('Security boundary & MVP interactive cards', () => {
         }),
       }),
     );
+  });
+
+  it('requires fresh dependency remediation consent for a revised plan', async () => {
+    const submitPlan = vi.fn().mockResolvedValue({ ok: true, status: 202 });
+    installMockBridge({ submitPlanChatAction: submitPlan });
+    const plan: SessionPlan = {
+      planArtifactId: 'plan-9', version: '2', markdownHash: 'hash-abc', status: 'ReadyForApproval', goal: 'Fix',
+      markdown: '# Plan', tasks: [], hostRefusal: null, updatedAtUtc: '2026-11-16T00:00:00Z',
+    };
+    const card = (nextPlan: SessionPlan) => (
+      <PlanApprovalCard sessionId="sess-1" conversationId="conv-1" plan={nextPlan} executionBackend="Docker"
+        controlPlaneAvailable onSubmitted={vi.fn()} />
+    );
+    const { rerender } = render(card(plan));
+    expect(screen.getByRole('checkbox')).not.toBeChecked();
+    fireEvent.click(screen.getByRole('checkbox'));
+    await act(async () => { fireEvent.click(screen.getByText('批准并执行')); });
+    expect(submitPlan).toHaveBeenNthCalledWith(1, expect.objectContaining({
+      structuredAction: expect.objectContaining({ allowCompatibleDependencyRemediation: true }),
+    }));
+
+    rerender(card({ ...plan, version: '3', markdownHash: 'hash-def' }));
+    expect(screen.getByRole('checkbox')).not.toBeChecked();
+    await act(async () => { fireEvent.click(screen.getByText('批准并执行')); });
+    expect(submitPlan).toHaveBeenNthCalledWith(2, expect.objectContaining({
+      structuredAction: expect.objectContaining({ allowCompatibleDependencyRemediation: undefined }),
+    }));
+  });
+
+  it('shows saved verification failures for completed jobs without a live receipt', () => {
+    const job: BackgroundJob = {
+      jobId: 'verified-on-server',
+      status: 'Completed',
+      artifactVerification: { status: 'Failed', summary: '依赖安全审计未通过' },
+    };
+    const kind = resolveJobVerificationKind(job);
+    expect(kind).toBe('failed');
+    render(<VerificationBadge kind={kind} notice={job.artifactVerification?.summary} />);
+    expect(screen.getByTestId('failed-verification-badge')).toHaveAttribute('title', '依赖安全审计未通过');
+  });
+
+  it('shows the newest execution for the exact plan and preserves pending tasks without one', () => {
+    const plan: SessionPlan = {
+      planArtifactId: 'plan-9',
+      version: '2',
+      markdownHash: 'hash-abc',
+      status: 'ReadyToExecute',
+      goal: 'Fix',
+      markdown: '# Plan',
+      tasks: ['T1', 'T2'].map((id) => ({
+        id, title: id, description: '', taskType: 'Coding', status: 'Pending', dependencies: [], resultNotes: null,
+      })),
+      hostRefusal: null,
+      updatedAtUtc: '2026-11-27T00:00:00Z',
+    };
+    const job: BackgroundJob = {
+      jobId: 'retry',
+      sessionId: 'sess-1',
+      taskId: 'T1',
+      planArtifactId: plan.planArtifactId,
+      planVersion: plan.version,
+      planHash: plan.markdownHash,
+      status: 'Running',
+    };
+    const history = [
+      { ...job, planArtifactId: 'replacement', status: 'Failed' },
+      { ...job, planVersion: '1', status: 'Failed' },
+      { ...job, planHash: 'other-hash', status: 'Failed' },
+      { ...job, jobId: 'legacy', planArtifactId: null, taskId: 'T2', status: 'Completed' },
+    ];
+    const oldFailure = { ...job, jobId: 'earlier', status: 'Failed' };
+    const card = (latest: BackgroundJob) => (
+      <PlanApprovalCard
+        sessionId="sess-1"
+        conversationId="conv-1"
+        plan={plan}
+        jobs={[...history, latest, oldFailure]}
+        executionBackend="Docker"
+        controlPlaneAvailable
+        onSubmitted={vi.fn()}
+      />
+    );
+
+    const { rerender } = render(card(job));
+    expect(screen.getByText('Running')).toBeInTheDocument();
+    expect(screen.getByText('Pending')).toBeInTheDocument();
+    expect(screen.queryByText('Failed')).not.toBeInTheDocument();
+
+    rerender(card({ ...job, status: 'Completed', verification: { passed: false } }));
+    expect(screen.getByText('Completed')).toBeInTheDocument();
+    expect(screen.getByText('Pending')).toBeInTheDocument();
+    expect(screen.queryByText('Running')).not.toBeInTheDocument();
   });
 
   it('validates maxTokensLength, temperature and topP in parseModelSettingsInput', () => {

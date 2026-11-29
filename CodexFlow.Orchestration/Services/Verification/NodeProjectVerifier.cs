@@ -4,6 +4,7 @@
 
 using System.Text.Json;
 using CodexFlow.Core.Execution;
+using static CodexFlow.Contracts.NodeArtifactVerificationCommands;
 
 namespace CodexFlow.Services.Verification;
 
@@ -16,16 +17,12 @@ namespace CodexFlow.Services.Verification;
 /// </remarks>
 public sealed class NodeProjectVerifier : IProjectVerifier
 {
-    private const string ResultsDirectory = ".codex-verification-results";
-    private const string JestReport = ResultsDirectory + "/jest.json";
-    private const string NodeReport = ResultsDirectory + "/node.tap";
-
     public string Language => "node";
 
     public string? ImageConfigurationKey => "ArtifactVerification:NodeImage";
 
     public async Task<bool> DetectAsync(IIsolatedExecutionSession snapshot, CancellationToken ct)
-        => (await snapshot.ReadEvidenceAsync(["package.json"], ct)).Count > 0;
+        => (await snapshot.ReadEvidenceAsync([Project], ct)).Count > 0;
 
     public async Task<string?> VerifyAsync(VerificationStageRunner runner, CancellationToken ct)
     {
@@ -35,18 +32,17 @@ public sealed class NodeProjectVerifier : IProjectVerifier
         var lockfile = await isolated.ReadEvidenceAsync(["package-lock.json"], ct);
         if (lockfile.Count == 0) return "ArtifactRestoreFailed";
         var useNodeTests = await UsesNodeTestsAsync(isolated, ct).ConfigureAwait(false);
-        runner.Receipt = runner.Receipt with { VerificationProjects = ["package.json"] };
+        runner.Receipt = runner.Receipt with { VerificationProjects = [Project] };
 
         // The cache mount is read-only and npm writes to its cache, so it works on a copy in the tmpfs.
-        var restore = await runner.RunAsync("restore", ["sh", "-c",
-            "cp -r /npm-cache /tmp/npm-cache && npm ci --offline --ignore-scripts --no-audit --no-fund --cache /tmp/npm-cache"], ct);
+        var restore = await runner.RunAsync("restore", Restore(), ct);
         if (!VerificationStageRunner.Succeeded(restore))
         {
             runner.Receipt = runner.Receipt with { BuildExitCode = restore.ExitCode };
             return "ArtifactRestoreFailed";
         }
 
-        var build = await runner.RunAsync("build", ["npm", "run", "build", "--if-present"], ct);
+        var build = await runner.RunAsync("build", Build(), ct);
         runner.Receipt = runner.Receipt with { BuildPassed = VerificationStageRunner.Succeeded(build), BuildExitCode = build.ExitCode };
         if (!runner.Receipt.BuildPassed) return "ArtifactBuildFailed";
 
@@ -58,9 +54,7 @@ public sealed class NodeProjectVerifier : IProjectVerifier
         if (!VerificationStageRunner.Succeeded(prepareEvidence)) return "ArtifactEvidenceCleanupFailed";
 
         var reportPath = useNodeTests ? NodeReport : JestReport;
-        var tests = await runner.RunAsync("test", useNodeTests
-            ? ["sh", "-c", "node --test --test-reporter=tap -- 'tests/**/*.test.{mjs,cjs}' > " + NodeReport]
-            : ["npx", "--no-install", "jest", "--ci", "--json", "--outputFile=" + JestReport], ct);
+        var tests = await runner.RunAsync("test", Test(useNodeTests), ct);
         runner.Receipt = runner.Receipt with { TestExitCode = tests.ExitCode };
         if (!VerificationStageRunner.Succeeded(tests)) return "ArtifactTestsFailed";
 
@@ -83,7 +77,7 @@ public sealed class NodeProjectVerifier : IProjectVerifier
 
     private static async Task<bool> UsesNodeTestsAsync(IIsolatedExecutionSession isolated, CancellationToken ct)
     {
-        var package = await isolated.ReadEvidenceAsync(["package.json"], ct).ConfigureAwait(false);
+        var package = await isolated.ReadEvidenceAsync([Project], ct).ConfigureAwait(false);
         if (package.Count != 1) return false;
         try
         {

@@ -19,11 +19,17 @@ export function resolveJobVerificationKind(
   job?: BackgroundJob | null,
   receipt?: VerificationReceipt | null,
 ): JobVerificationBadgeKind {
-  // Global failure precedence: any explicit job or verification failure ALWAYS wins
-  // over receipt flags (e.g. skipped/unisolated or even a partial/stale positive receipt).
+  if (job?.status === 'Failed' || job?.verification?.passed === false) {
+    return 'failed';
+  }
+  if (job?.artifactVerification?.status === 'Failed') {
+    return 'failed';
+  }
+  if (job?.artifactVerification?.status === 'Passed') {
+    return 'verified_isolated';
+  }
+
   if (
-    job?.status === 'Failed' ||
-    job?.verification?.passed === false ||
     receipt?.failureCode ||
     receipt?.verificationStatus === 'failed' ||
     receipt?.buildPassed === false ||

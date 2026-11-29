@@ -98,6 +98,12 @@ namespace CodexFlow.Application.Jobs.Dtos
         public string? SessionId { get; set; }
         /// <summary>关联的任务标识。</summary>
         public string? TaskId { get; set; }
+        /// <summary>派发该任务的计划标识。</summary>
+        public string? PlanArtifactId { get; set; }
+        /// <summary>派发该任务时的计划版本。</summary>
+        public string? PlanVersion { get; set; }
+        /// <summary>派发该任务时的计划 Markdown 哈希。</summary>
+        public string? PlanHash { get; set; }
         /// <summary>当前运行该作业的 runner 标识。</summary>
         public string? RunnerId { get; set; }
         /// <summary>后台作业类型。</summary>
@@ -130,11 +136,22 @@ namespace CodexFlow.Application.Jobs.Dtos
         public string? ResumeGuidance { get; set; }
         /// <summary>结构化验证结果，仅 verify worker 通常会填充。</summary>
         public BackgroundJobVerificationDto? Verification { get; set; }
+        /// <summary>宿主对 Forge 产物的持久化验收结果。</summary>
+        public BackgroundJobArtifactVerificationDto? ArtifactVerification { get; set; }
         /// <summary>作业失败时的结构化原因；其他状态为 null。</summary>
         public BackgroundJobFailureDto? Failure { get; set; }
         /// <summary>进度值，当前主要为兼容字段。</summary>
         public double Progress { get; set; }
         /// <summary>最后更新时间。</summary>
         public DateTime UpdatedAtUtc { get; set; }
+    }
+
+    public sealed class BackgroundJobArtifactVerificationDto
+    {
+        public string Status { get; set; } = string.Empty;
+        public string? FailureCode { get; set; }
+        public string? ReasonCode { get; set; }
+        public string Summary { get; set; } = string.Empty;
+        public DateTimeOffset CompletedAtUtc { get; set; }
     }
 }
