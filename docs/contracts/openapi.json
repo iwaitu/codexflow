@@ -9621,12 +9621,6 @@
       "GatewayStructuredActionRequest": {
         "type": "object",
         "properties": {
-          "writeScopeHash": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
           "action": {
             "type": "string"
           },
@@ -9643,6 +9637,12 @@
             ]
           },
           "planHash": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "writeScopeHash": {
             "type": [
               "null",
               "string"
@@ -10328,6 +10328,33 @@
         ],
         "type": "object",
         "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "taskType": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "dependencies": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "resultNotes": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "outputs": {
             "type": [
               "null",
@@ -10363,33 +10390,6 @@
             "items": {
               "type": "string"
             }
-          },
-          "id": {
-            "type": "string"
-          },
-          "title": {
-            "type": "string"
-          },
-          "description": {
-            "type": "string"
-          },
-          "taskType": {
-            "type": "string"
-          },
-          "status": {
-            "type": "string"
-          },
-          "dependencies": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "resultNotes": {
-            "type": [
-              "null",
-              "string"
-            ]
           }
         }
       },
@@ -10979,12 +10979,6 @@
         ],
         "type": "object",
         "properties": {
-          "writeScopeHash": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
           "planArtifactId": {
             "type": "string"
           },
@@ -11018,6 +11012,12 @@
           "updatedAtUtc": {
             "type": "string",
             "format": "date-time"
+          },
+          "writeScopeHash": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },
