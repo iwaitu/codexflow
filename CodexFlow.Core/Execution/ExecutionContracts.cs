@@ -130,7 +130,9 @@ public sealed record ExportScope
     /// <summary>Directories that are never exportable, even if an allow rule matches.</summary>
     public IReadOnlyList<string> DisallowedDirectories { get; init; } = Array.Empty<string>();
 
-    public bool IsEmpty => AllowedFiles.Count == 0 && AllowedDirectories.Count == 0 && AllowedFileNames.Count == 0;
+    public bool ExplicitTaskScope { get; init; }
+
+    public bool IsEmpty => !ExplicitTaskScope && AllowedFiles.Count == 0 && AllowedDirectories.Count == 0 && AllowedFileNames.Count == 0;
 
     public static ExportScope From(
         IEnumerable<string>? files,
@@ -151,9 +153,18 @@ public sealed record ExportScope
     public bool Allows(string normalizedRelativePath)
     {
         ArgumentNullException.ThrowIfNull(normalizedRelativePath);
+        if (ExplicitTaskScope &&
+            (!Planning.Artifacts.PlanTaskWriteScope.TryNormalizePath(normalizedRelativePath, out var normalized) ||
+             normalized != normalizedRelativePath))
+        {
+            return false;
+        }
+
+        var exclusionComparison = ExplicitTaskScope ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         foreach (var d in DisallowedDirectories)
         {
-            if (normalizedRelativePath.StartsWith(d + "/", StringComparison.Ordinal) || normalizedRelativePath == d)
+            if (normalizedRelativePath.StartsWith(d + "/", exclusionComparison) ||
+                normalizedRelativePath.Equals(d, exclusionComparison))
             {
                 return false;
             }

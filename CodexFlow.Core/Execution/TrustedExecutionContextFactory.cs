@@ -12,9 +12,9 @@ namespace CodexFlow.Core.Execution;
 public static class TrustedExecutionContextFactory
 {
     public static ExportScope ToExportScope(TaskFileScopeDescriptor? scope)
-        => scope is null
+        => scope?.ApprovedWriteScope ?? (scope is null
             ? ExportScope.Empty
-            : ExportScope.From(scope.AllowedFiles.Concat(scope.DeclaredOutputFiles), scope.AllowedDirectories, scope.AllowedFileNames, scope.DisallowedDirectories);
+            : ExportScope.From(scope.AllowedFiles.Concat(scope.DeclaredOutputFiles), scope.AllowedDirectories, scope.AllowedFileNames, scope.DisallowedDirectories));
 
     /// <summary>
     /// Stable, order-independent but CASE-PRESERVING hash over every authorization list, with length-prefixed entries so
@@ -23,7 +23,7 @@ public static class TrustedExecutionContextFactory
     public static string ComputeScopeHash(ExportScope scope)
     {
         ArgumentNullException.ThrowIfNull(scope);
-        var sb = new StringBuilder("cf-scope-v2").Append((char)10);
+        var sb = new StringBuilder(scope.ExplicitTaskScope ? "cf-approved-scope-v1" : "cf-scope-v2").Append((char)10);
         void Append(string tag, IEnumerable<string> items)
         {
             foreach (var item in items.OrderBy(x => x, StringComparer.Ordinal))

@@ -18,6 +18,8 @@ using CodexFlow.Core.Protocols;
 using CodexFlow.Core.Gateway;
 using CodexFlow.Core.Workers;
 using CodexFlow.Core.Constants;
+using CodexFlow.Core.Execution;
+using CodexFlow.Core.Planning.Artifacts;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -228,16 +230,17 @@ namespace CodexFlow.Services.Background
                     WorkerJobTypes.TryResolveWorkerType(job.JobType, out var workerType) && workerType == WorkerType.Forge)
                 {
                     var payload = preflight.Payload ?? TryParsePayload(job.PayloadJson);
-                    if (payload?["failureHistory"] is JArray { Count: > 0 } &&
-                        payload["planArtifactId"]?.Value<string>() is { Length: > 0 } &&
-                        job.SessionId is { Length: > 0 } retrySessionId && job.TaskId is { Length: > 0 } retryTaskId)
+                    if (job.SessionId is { Length: > 0 } workerSessionId)
                     {
                         var plans = execScope.ServiceProvider.GetService<IPlanArtifactStore>();
-                        var currentPlan = plans is null ? null : await plans.GetCurrentAsync(retrySessionId, ct).ConfigureAwait(false);
-                        if (currentPlan is null || currentPlan.SessionId != retrySessionId ||
-                            !PlanTaskRetryBinding.CanRetry(payload, currentPlan, retryTaskId))
+                        var currentPlan = plans is null ? null : await plans.GetCurrentAsync(workerSessionId, ct).ConfigureAwait(false);
+                        if ((PlanTaskRetryBinding.RequiresWriteScope(payload, currentPlan) ||
+                             (payload?["failureHistory"] is JArray { Count: > 0 } &&
+                              payload["planArtifactId"]?.Value<string>() is { Length: > 0 })) &&
+                            (payload is null || currentPlan?.SessionId != workerSessionId || job.TaskId is not { Length: > 0 } taskId ||
+                             !PlanTaskRetryBinding.CanRetry(payload, currentPlan, taskId)))
                         {
-                            preflight = WorkerPreflightOutcome.Deny("plan_changed", "The retry no longer matches the approved plan.");
+                            preflight = WorkerPreflightOutcome.Deny("plan_changed", "The job no longer matches the approved plan and file scope.");
                         }
                     }
                 }
@@ -1300,7 +1303,14 @@ namespace CodexFlow.Services.Background
                     return Reject("plan_not_approved");
                 }
 
-                var baseline = await git.GetHeadHashAsync(mainWorkspace).ConfigureAwait(false);
+                var structuredScope = PlanTaskRetryBinding.RequiresWriteScope(payload, plan);
+                if (structuredScope && (job.TaskId is null || !PlanTaskRetryBinding.CanRetry(payload, plan, job.TaskId)))
+                {
+                    return Reject("task_write_scope_changed");
+                }
+
+                var baseline = structuredScope ? payload[TaskBaseCommit.PayloadKey]?.Value<string>() :
+                    await git.GetHeadHashAsync(mainWorkspace).ConfigureAwait(false);
                 if (baseline is not { Length: 40 or 64 } || !baseline.All(Uri.IsHexDigit))
                 {
                     return Reject("baseline_unavailable");
@@ -1309,10 +1319,13 @@ namespace CodexFlow.Services.Background
                 var session = await sessionManager
                     .GetOrCreateSessionAsync(sessionId, userId, mainWorkspace, (Uri?)null)
                     .ConfigureAwait(false);
-                var plannedTask = session.Plan.FirstOrDefault(task =>
+                var plannedTask = (structuredScope ? plan.Tasks.AsEnumerable() : session.Plan).FirstOrDefault(task =>
                     string.Equals(task.Id, job.TaskId, StringComparison.OrdinalIgnoreCase));
-                var taskFileScope = plannedTask is null ? null : TaskFileScopeGuard.BuildTaskFileScope(plannedTask, mainWorkspace);
-                AddHostKnownDependencyManifests(sp, sessionId, plannedTask, taskFileScope);
+                var taskFileScope = plannedTask is null ? null : TaskFileScopeGuard.BuildTaskFileScope(plannedTask, mainWorkspace, structuredScope);
+                if (!structuredScope)
+                {
+                    AddHostKnownDependencyManifests(sp, sessionId, plannedTask, taskFileScope);
+                }
 
                 var manifest = await ForgeArtifactManifestFactory.CreateAsync(
                         sp, job, userId, sessionId, mainWorkspace, retainedWorktree, baseline, claimedCommitHash,
@@ -1321,6 +1334,11 @@ namespace CodexFlow.Services.Background
                 if (manifest is null)
                 {
                     return Reject("manifest_unavailable");
+                }
+
+                if (taskFileScope?.ApprovedWriteScope is { } approvedScope && manifest.ChangedPaths.Any(path => !approvedScope.Allows(path)))
+                {
+                    return Reject("retained_changes_out_of_scope");
                 }
 
                 var jobs = sp.GetRequiredService<IJobReadStore>();
@@ -2175,11 +2193,27 @@ namespace CodexFlow.Services.Background
             var keepShadowOnFailure = false;
             var keepShadowOnInfrastructureError = true;
 
+            string RefuseApprovedWorktree(string code, string message) => OrchestrationPayloadJson.Write(
+                ("success", false), ("message", message), ("detailCode", code),
+                ("workerType", "forge"), ("durationMs", started.ElapsedMilliseconds),
+                ("worktreePath", shadowWorkspacePath), ("workspacePath", mainWorkspacePath),
+                ("worktreeRetained", usingShadowWorktree && Directory.Exists(shadowWorkspacePath)),
+                ("updatedPayloadJson", payload.ToString(Formatting.None)));
+
             try
             {
+                var plans = sp.GetService<IPlanArtifactStore>();
+                var approvedPlan = plans is null ? null : await plans.GetCurrentAsync(sessionId, ct).ConfigureAwait(false);
+                var structuredScope = PlanTaskRetryBinding.RequiresWriteScope(payload, approvedPlan);
+                if (structuredScope && (approvedPlan?.SessionId != sessionId || job.TaskId is null ||
+                    !PlanTaskRetryBinding.CanRetry(payload, approvedPlan, job.TaskId)))
+                {
+                    return RefuseApprovedWorktree("TaskWriteScopeChanged", "本作业的文件授权已失效，请查看并重新批准计划。");
+                }
+
                 var hasTransientRetryMetadata = payload["retryNotBeforeUtc"] is not null
                     || payload["retryDelaySeconds"] is not null;
-                if (CanFinalizeRetriedForgeArtifacts(
+                if (!structuredScope && CanFinalizeRetriedForgeArtifacts(
                         job.Attempt,
                         hasTransientRetryMetadata,
                         lastCommitHash,
@@ -2311,7 +2345,7 @@ namespace CodexFlow.Services.Background
                 }
 
                 var workerSession = WorkerExecutionSessionFactory.CreateForWorker(session, WorkerType.Forge);
-                var plannedTask = session.Plan.FirstOrDefault(task =>
+                var plannedTask = (structuredScope ? approvedPlan!.Tasks.AsEnumerable() : session.Plan).FirstOrDefault(task =>
                     string.Equals(task.Id, job.TaskId, StringComparison.OrdinalIgnoreCase));
 
                 var branchProbePath = Directory.Exists(mainWorkspacePath)
@@ -2320,7 +2354,11 @@ namespace CodexFlow.Services.Background
                         ? shadowWorkspacePath!
                         : mainWorkspacePath;
                 var baseBranch = await gitService.GetCurrentBranchAsync(branchProbePath).ConfigureAwait(false) ?? "main";
-                var shadowBaseRef = payload["baseRef"]?.Value<string>();
+                var shadowBaseRef = structuredScope ? payload[TaskBaseCommit.PayloadKey]?.Value<string>() : payload["baseRef"]?.Value<string>();
+                if (structuredScope && !PinnedCommitSnapshotBuilder.IsFullCommitId(shadowBaseRef))
+                {
+                    return RefuseApprovedWorktree("TaskBaseCommitMissing", "无法确认任务基线，请恢复工作树后重试。");
+                }
                 if (string.IsNullOrWhiteSpace(shadowBaseRef))
                 {
                     shadowBaseRef = priorCommitHash;
@@ -2335,7 +2373,8 @@ namespace CodexFlow.Services.Background
                 serviceDiagnostics["shadowBaseRef"] = shadowBaseRef;
 
                 var enableShadowWorkspace = BooleanConfiguration.Read(configuration, "Workspace:EnableShadowWorkspace", defaultValue: true);
-                var enableTaskFileScopeGuard = BooleanConfiguration.Read(configuration, "Workspace:EnableTaskFileScopeGuard", defaultValue: true);
+                var enableTaskFileScopeGuard = structuredScope ||
+                    BooleanConfiguration.Read(configuration, "Workspace:EnableTaskFileScopeGuard", defaultValue: true);
                 keepShadowOnFailure = BooleanConfiguration.Read(configuration, "Workspace:KeepShadowOnFailure", defaultValue: false);
                 keepShadowOnInfrastructureError = BooleanConfiguration.Read(configuration, "Workspace:KeepShadowOnInfrastructureError", defaultValue: true);
                 serviceDiagnostics["enableShadowWorkspace"] = enableShadowWorkspace;
@@ -2350,9 +2389,12 @@ namespace CodexFlow.Services.Background
 
                 var taskFileScope = plannedTask is null
                     ? null
-                    : TaskFileScopeGuard.BuildTaskFileScope(plannedTask, mainWorkspacePath);
-                AddHostKnownDependencyManifests(sp, sessionId, plannedTask, taskFileScope);
-                AddHostGrantedRetryManifests(payload, taskFileScope);
+                    : TaskFileScopeGuard.BuildTaskFileScope(plannedTask, mainWorkspacePath, structuredScope);
+                if (!structuredScope)
+                {
+                    AddHostKnownDependencyManifests(sp, sessionId, plannedTask, taskFileScope);
+                    AddHostGrantedRetryManifests(payload, taskFileScope);
+                }
                 if (taskFileScope is { HasConstraints: true })
                 {
                     serviceDiagnostics["taskScopeAllowedFiles"] = taskFileScope.AllowedFiles.ToArray();
@@ -2407,6 +2449,22 @@ namespace CodexFlow.Services.Background
                         // truncated and never reviewed. Adopting them would commit them under this attempt, so they are discarded
                         // and the model redoes that work.
                         var residue = await gitService.HasUncommittedChangesAsync(shadowWorkspacePath).ConfigureAwait(false);
+                        if (structuredScope)
+                        {
+                            var head = await gitService.GetHeadHashAsync(shadowWorkspacePath).ConfigureAwait(false);
+                            var checkedHead = payload[TaskBaseCommit.CheckedHeadKey]?.Value<string>();
+                            if (!TaskBaseCommit.MatchesCheckpoint(shadowBaseRef, head, checkedHead) || residue is null)
+                            {
+                                return RefuseApprovedWorktree("TaskBaseCommitMismatch", "保留工作树与任务基线或上次已检查的提交不一致。");
+                            }
+
+                            if (residue == true && checkedHead is null &&
+                                payload["continuedShadowFromTaskId"]?.Value<string>() is { Length: > 0 })
+                            {
+                                return RefuseApprovedWorktree("TaskHandoffNotClean", "前序任务的共享工作树含未提交改动，已保留现场并暂停交接。");
+                            }
+                        }
+
                         if (residue == true)
                         {
                             var discarded = await gitService.DiscardUncommittedChangesAsync(shadowWorkspacePath).ConfigureAwait(false);
@@ -2504,7 +2562,27 @@ namespace CodexFlow.Services.Background
                     // The commit the TASK started from. A retry runs in the worktree the failed attempt left behind, so baseHead is that attempt's
                     // commit; the artifact manifest must start where the task started, or the failed attempt's changes belong to no artifact.
                     var artifactBaseCommit = baseHead;
-                    if (CodexFlow.Core.Execution.PinnedCommitSnapshotBuilder.IsFullCommitId(baseHead))
+                    if (structuredScope)
+                    {
+                        var startingCommit = payload[TaskBaseCommit.PayloadKey]!.Value<string>()!;
+                        var checkedHead = retainedShadowWorktreeAvailable ? payload[TaskBaseCommit.CheckedHeadKey]?.Value<string>() : null;
+                        var inspector = new CodexFlow.Core.Services.GitArtifactInspector();
+                        if (!TaskBaseCommit.MatchesCheckpoint(startingCommit, baseHead, checkedHead) ||
+                            !await inspector.IsAncestorAsync(activeWorkspacePath, startingCommit, baseHead, ct).ConfigureAwait(false) ||
+                            await gitService.HasUncommittedChangesAsync(activeWorkspacePath).ConfigureAwait(false) != false)
+                        {
+                            return RefuseApprovedWorktree("TaskBaseCommitMismatch", "工作树未处于任务基线或已检查的干净提交，已暂停执行。");
+                        }
+
+                        artifactBaseCommit = startingCommit;
+                        if (taskFileScope?.ApprovedWriteScope is not { } previousScope ||
+                            (await inspector.GetChangedPathsAsync(activeWorkspacePath, artifactBaseCommit, baseHead, ct)
+                                .ConfigureAwait(false)).Any(path => !previousScope.Allows(path)))
+                        {
+                            return RefuseApprovedWorktree("TaskWriteScopeViolation", "尝试开始前发现不在本任务授权范围内的提交改动。");
+                        }
+                    }
+                    else if (PinnedCommitSnapshotBuilder.IsFullCommitId(baseHead))
                     {
                         var inspectorForBase = new CodexFlow.Core.Services.GitArtifactInspector();
                         artifactBaseCommit = await TaskBaseCommit.ResolveAsync(
@@ -2534,7 +2612,7 @@ namespace CodexFlow.Services.Background
                     TaskScopeInterventionHook? taskScopeHook = null;
                     if (enableTaskFileScopeGuard && taskFileScope is { HasConstraints: true })
                     {
-                        taskScopeHook = new TaskScopeInterventionHook(taskFileScope, _logger);
+                        taskScopeHook = new TaskScopeInterventionHook(taskFileScope, _logger, workspaceRoot: activeWorkspacePath);
                         scopeHook = new CompositeInterventionHook([taskScopeHook, scopeHook], _logger);
                     }
 
@@ -2606,7 +2684,7 @@ namespace CodexFlow.Services.Background
                     {
                         var outOfScope = TaskFileScopeGuard.GetOutOfScopeChanges(changedFiles, taskFileScope);
                         var attemptedOutOfScope = outOfScope.ToArray();
-                        if (outOfScope.Count > 0)
+                        if (outOfScope.Count > 0 && (usingShadowWorktree || !structuredScope))
                         {
                             var restored = await gitService
                                 .RestoreFilesAsync(activeWorkspacePath, baseHead, outOfScope)
@@ -2632,7 +2710,7 @@ namespace CodexFlow.Services.Background
                             serviceDiagnostics["scopeViolation"] = true;
                             serviceDiagnostics["outOfScopeFiles"] = attemptedOutOfScope;
 
-                            if (!usingShadowWorktree)
+                            if (!usingShadowWorktree && !structuredScope)
                             {
                                 var resetOk = await gitService.ResetToCommitAsync(activeWorkspacePath, baseHead).ConfigureAwait(false);
                                 serviceDiagnostics["scopeGuardResetToBaseHead"] = resetOk;
@@ -2663,7 +2741,7 @@ namespace CodexFlow.Services.Background
                                 worktreeKey,
                                 shadowWorkspacePath,
                                 usingShadowWorktree,
-                                retainShadow: keepShadowOnFailure,
+                                retainShadow: structuredScope || keepShadowOnFailure,
                                 payload,
                                 serviceDiagnostics,
                                 "scope_violation").ConfigureAwait(false);
@@ -2712,7 +2790,7 @@ namespace CodexFlow.Services.Background
                     var usedPriorCommittedChanges = false;
                     var effectiveChangedFilePaths = changedFilePaths;
                     var effectiveCommitHash = commitHash;
-                    if (!ForgeArtifactManifestFactory.HasUncommittedResult(priorResultPayload) &&
+                    if (!structuredScope && !ForgeArtifactManifestFactory.HasUncommittedResult(priorResultPayload) &&
                         CanReusePriorForgeArtifacts(
                             continuedFromJobId,
                             priorCommitHash,
@@ -2723,6 +2801,29 @@ namespace CodexFlow.Services.Background
                         usedPriorCommittedChanges = true;
                         effectiveChangedFilePaths = priorChangedFilePaths;
                         effectiveCommitHash = priorCommitHash;
+                    }
+
+                    if (structuredScope && !commitFailed && taskFileScope?.ApprovedWriteScope is { } approvedScope)
+                    {
+                        var livePlan = await plans!.GetCurrentAsync(sessionId, ct).ConfigureAwait(false);
+                        if (livePlan?.SessionId != sessionId || !PlanTaskRetryBinding.CanRetry(payload, livePlan, job.TaskId!))
+                        {
+                            return RefuseApprovedWorktree("TaskWriteScopeChanged", "执行期间计划授权已变化，已停止验收。");
+                        }
+
+                        effectiveCommitHash = commitHash ?? baseHead;
+                        var cumulative = await new CodexFlow.Core.Services.GitArtifactInspector()
+                            .GetChangedPathsAsync(activeWorkspacePath, artifactBaseCommit, effectiveCommitHash, ct)
+                            .ConfigureAwait(false);
+                        var outside = cumulative.Where(path => !approvedScope.Allows(path)).ToArray();
+                        if (outside.Length > 0)
+                        {
+                            return RefuseApprovedWorktree("TaskWriteScopeViolation",
+                                "任务累计提交包含未授权的路径：" + string.Join("、", outside.Take(8)));
+                        }
+
+                        effectiveChangedFilePaths = cumulative.ToArray();
+                        payload[TaskBaseCommit.CheckedHeadKey] = effectiveCommitHash;
                     }
 
                     serviceDiagnostics["resumedUsingPriorCommittedChanges"] = usedPriorCommittedChanges;
@@ -2854,7 +2955,7 @@ namespace CodexFlow.Services.Background
                         worktreeKey,
                         shadowWorkspacePath,
                         usingShadowWorktree,
-                        retainShadow: success || keepShadowOnFailure || retainShadowForTransientRetry || workerBlocked ||
+                        retainShadow: structuredScope || success || keepShadowOnFailure || retainShadowForTransientRetry || workerBlocked ||
                             (commitFailed && enableTaskFileScopeGuard && taskFileScope is { HasConstraints: true }),
                         payload,
                         serviceDiagnostics,
@@ -3406,6 +3507,15 @@ namespace CodexFlow.Services.Background
 
         private static string BuildForgeTaskScopePrompt(TaskFileScopeDescriptor taskFileScope)
         {
+            if (taskFileScope.ApprovedWriteScope is { } approved)
+            {
+                return "\n\n# 已批准的任务文件授权\n" +
+                       $"允许写入的文件：{string.Join("、", approved.AllowedFiles)}\n" +
+                       $"允许更新已有及新增文件的目录：{string.Join("、", approved.AllowedDirectories.Select(path => path + "/"))}\n" +
+                       $"禁止改动：{string.Join("、", approved.DisallowedDirectories)}\n" +
+                       "同一步可补齐清单内的关联测试和夹具。需要修改清单外的文件时，请报告具体路径和原因，交由主会话处理。";
+            }
+
             return "\n\n# 文件范围约束\n" +
                    $"允许修改以下已有文件（或其直接对应测试文件）：\n- {string.Join("\n- ", taskFileScope.AllowedFiles)}\n" +
                    (taskFileScope.AllowedFileNames.Count > 0

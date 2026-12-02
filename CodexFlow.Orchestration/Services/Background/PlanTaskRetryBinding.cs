@@ -11,11 +11,17 @@ namespace CodexFlow.Services.Background;
 
 internal static class PlanTaskRetryBinding
 {
+    public static bool RequiresWriteScope(JObject? payload, PlanArtifact? plan)
+        => payload?["writeScopeHash"]?.Type == JTokenType.String ||
+           plan?.Approval?.ApprovedWriteScopeHash is not null ||
+           plan?.Tasks.Any(task => task.WriteScope is not null) == true;
+
     public static bool CanRetry(JObject payload, PlanArtifact plan, string taskId)
         => plan.Status is PlanArtifactStatus.ReadyToExecute or PlanArtifactStatus.Executing &&
            plan.Approval is { } approval &&
            approval.ApprovedPlanVersion == plan.Version &&
            approval.ApprovedMarkdownHash == PlanArtifactSupport.ComputeMarkdownHash(plan.Markdown) &&
+           PlanTaskWriteScope.MatchesApproval(plan) &&
            approval.ApprovedByUserId == payload.Value<string>("userId") &&
            plan.Tasks.Any(task => task.Id == taskId) &&
            Matches(payload, plan, approval.ApprovedMarkdownHash);
@@ -44,5 +50,6 @@ internal static class PlanTaskRetryBinding
     private static bool Matches(JObject payload, PlanArtifact plan, string hash)
         => payload.Value<string>("planArtifactId") == plan.Id &&
            payload.Value<string>("planVersion") == plan.Version &&
-           payload.Value<string>("planHash") == hash;
+           payload.Value<string>("planHash") == hash &&
+           payload.Value<string>("writeScopeHash") == plan.Approval?.ApprovedWriteScopeHash;
 }

@@ -196,7 +196,10 @@ public sealed class GatewayGuardedPlanTool : ICodexTool
             // model passed is replaced by what the authenticated structured action carried (false when there is none).
             [ApprovalArguments.AcceptExistingDependencyDebt] = approval?.AcceptExistingDependencyDebt == true,
             [ApprovalArguments.AllowCompatibleDependencyRemediation] =
-                approval?.AllowCompatibleDependencyRemediation == true ? ApprovalArguments.CompatibleDependencyRemediationConsent : null
+                approval?.AllowCompatibleDependencyRemediation == true ? ApprovalArguments.CompatibleDependencyRemediationConsent : null,
+            [ApprovalArguments.WriteScopeConsent] = identity?.WriteScopeHash is { } hash && hash == approval?.WriteScopeHash
+                ? new ApprovedWriteScopeConsent(identity.PlanVersion, identity.PlanHash, hash)
+                : null
         };
         if (identity != null && identity.PlanArtifactId != "session-plan")
         {

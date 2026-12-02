@@ -315,7 +315,7 @@ public class GenerateDevPlanTool(
         {
             var previewPrompt =
                 $"参考项目背景和历史记录：\n{context}\n\n" +
-                $"请为以下待审批计划生成可展示的 CodexTask[] 预投影。任务应忠于需求，不要新增范围。\n\n需求：{requirement}\n\nMarkdown 计划：\n{artifact.Markdown}";
+                $"请为以下待审批计划生成可展示的 CodexTask[] 预投影。任务应忠于需求，不要新增范围。\n{PlanTaskWriteScope.PreviewInstruction}\n\n需求：{requirement}\n\nMarkdown 计划：\n{artifact.Markdown}";
             var previewTasks = await planner.GeneratePlanAsync(session, previewPrompt, ct).ConfigureAwait(false);
             if (previewTasks is not { Count: > 0 })
             {

@@ -342,7 +342,7 @@ public sealed class WritePlanFileTool(
             var previewPrompt =
                 $"参考项目背景和历史记录：\n{context}\n\n" +
                 "请为以下已写入的待审批 Markdown 计划生成可展示的 CodexTask[] 预投影。任务必须忠于 Markdown 计划，不要新增范围。\n\n" +
-                $"需求：{artifact.Goal}\n\nMarkdown 计划：\n{artifact.Markdown}";
+                $"{PlanTaskWriteScope.PreviewInstruction}\n\n需求：{artifact.Goal}\n\nMarkdown 计划：\n{artifact.Markdown}";
             var previewTasks = await planner.GeneratePlanAsync(session, previewPrompt, ct).ConfigureAwait(false);
             if (previewTasks is not { Count: > 0 })
             {
@@ -484,7 +484,10 @@ public sealed class ApprovePlanTool(
             var acceptDebt = PlanArtifactToolSupport.ReadBool(arguments, ApprovalArguments.AcceptExistingDependencyDebt);
             var allowRepair = arguments.TryGetValue(ApprovalArguments.AllowCompatibleDependencyRemediation, out var consent) &&
                               ReferenceEquals(consent, ApprovalArguments.CompatibleDependencyRemediationConsent);
-            artifact = allowRepair
+            artifact = arguments.TryGetValue(ApprovalArguments.WriteScopeConsent, out var scopeConsent) &&
+                       scopeConsent is ApprovedWriteScopeConsent boundScope
+                ? await approvalService.ApproveWriteScopeAsync(artifact.Id, userId, feedback, acceptDebt, allowRepair, boundScope, ct).ConfigureAwait(false)
+                : allowRepair
                 ? await approvalService.ApproveWithDependencyRemediationAsync(artifact.Id, userId, feedback, acceptDebt, ct).ConfigureAwait(false)
                 : await approvalService.ApproveAsync(artifact.Id, userId, feedback, acceptDebt, ct).ConfigureAwait(false);
             var projection = await projectionService.ProjectAsync(artifact, session, ct).ConfigureAwait(false);

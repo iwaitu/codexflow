@@ -9642,6 +9642,12 @@
               "string"
             ]
           },
+          "writeScopeHash": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "idempotencyKey": {
             "type": [
               "null",
@@ -10348,6 +10354,42 @@
               "null",
               "string"
             ]
+          },
+          "outputs": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "writeScope": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "forbiddenPaths": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "sharedWriteTasks": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -10970,6 +11012,12 @@
           "updatedAtUtc": {
             "type": "string",
             "format": "date-time"
+          },
+          "writeScopeHash": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },

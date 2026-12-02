@@ -6,6 +6,7 @@ using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using CodexFlow.Core.Abstractions;
+using CodexFlow.Core.Agents;
 using CodexFlow.Core.Models;
 using Microsoft.Extensions.AI;
 
@@ -43,11 +44,8 @@ internal sealed class ExecutorChatClientBridge : IChatClient
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(messages);
-        var hydrated = HydrateVisualMessages(
-            messages as IReadOnlyList<ChatMessage> ?? messages.ToArray(),
-            AmbientTurnVisualAttachmentContext.Current);
         var request = new LLMExecutionRequest(
-            hydrated,
+            PrepareMessages(messages),
             options,
             _scenario,
             _session,
@@ -61,11 +59,8 @@ internal sealed class ExecutorChatClientBridge : IChatClient
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(messages);
-        var hydrated = HydrateVisualMessages(
-            messages as IReadOnlyList<ChatMessage> ?? messages.ToArray(),
-            AmbientTurnVisualAttachmentContext.Current);
         var request = new LLMExecutionRequest(
-            hydrated,
+            PrepareMessages(messages),
             options,
             _scenario,
             _session,
@@ -74,6 +69,53 @@ internal sealed class ExecutorChatClientBridge : IChatClient
         {
             yield return update;
         }
+    }
+
+    private static IReadOnlyList<ChatMessage> PrepareMessages(IEnumerable<ChatMessage> messages)
+        => HydrateVisualMessages(messages.Select(NormalizeToolArguments).ToArray(), AmbientTurnVisualAttachmentContext.Current);
+
+    private static ChatMessage NormalizeToolArguments(ChatMessage message)
+    {
+        List<AIContent>? contents = null;
+        for (var i = 0; i < message.Contents.Count; i++)
+        {
+            if (message.Contents[i] is not FunctionCallContent { Arguments: { Count: > 0 } arguments } call)
+            {
+                continue;
+            }
+
+            Dictionary<string, object?>? normalized = null;
+            foreach (var (name, value) in arguments)
+            {
+                // QRE expands JSON collections into CLR objects. Keep them as JSON on the model path
+                // so provider request construction does not need reflection metadata for those objects.
+                if (value is (object[] or IDictionary<string, object?>) &&
+                    ExternalToolArgumentJson.TryWriteElement(value, out var json))
+                {
+                    (normalized ??= new(arguments, StringComparer.Ordinal))[name] = json;
+                }
+            }
+
+            if (normalized is not null)
+            {
+                (contents ??= [.. message.Contents])[i] = new FunctionCallContent(call.CallId, call.Name, normalized)
+                {
+                    AdditionalProperties = call.AdditionalProperties,
+                    Exception = call.Exception,
+                    InformationalOnly = call.InformationalOnly,
+                    RawRepresentation = call.RawRepresentation
+                };
+            }
+        }
+
+        if (contents is null)
+        {
+            return message;
+        }
+
+        var copy = message.Clone();
+        copy.Contents = contents;
+        return copy;
     }
 
     internal static IReadOnlyList<ChatMessage> HydrateVisualMessages(

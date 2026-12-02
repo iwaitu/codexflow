@@ -486,8 +486,8 @@ public class DefaultCodexPlanner : ICodexPlanner
   计划：1) 增加大小写不同的登录回归用例，并在 src/UserService.cs 比较用户名时忽略大小写；2) 增加首尾带空白的登录回归用例，并在比较前去掉首尾空白；每一步都运行 dotnet test，确认新增与现有用例全部通过。
 正确输出（任务是"批准之后要做的工作"，涉及改代码的任务 TaskType 必须是 code）：
 {"tasks":[
- {"Id":"T1","Title":"登录比较用户名时忽略大小写","Description":"## 阶段目标\n修复用户名大小写敏感的缺陷，并用回归用例固定下来。\n\n## 阶段范围\n只改 tests/UserServiceTests.cs 和 src/UserService.cs 的比较处；不改其他行为。\n\n## 关键任务\n- 读取 UserServiceTests.cs 了解现有风格\n- 新增用大写用户名登录的回归用例\n- 修改比较为忽略大小写\n\n## 任务执行顺序\n1. 读取测试文件 → 了解断言风格\n2. 新增回归用例 → 复现缺陷\n3. 修改 UserService.cs → 比较忽略大小写\n4. 运行 dotnet test → 全部通过\n\n## 涉及模块或服务\n- UserService 及其测试\n\n## 主要技术改动点\n- 新增 1 个回归测试\n- 用户名比较改为 OrdinalIgnoreCase","TaskType":"code","Status":"Pending","StageId":3,"Dependencies":[],"Inputs":["tests/UserServiceTests.cs","src/UserService.cs"],"Outputs":["tests/UserServiceTests.cs","src/UserService.cs"],"ChecklistItems":[{"Id":"T1-C1","Text":"新增大小写不同的登录用例","Status":"Pending"},{"Id":"T1-C2","Text":"修改比较为忽略大小写","Status":"Pending"},{"Id":"T1-C3","Text":"dotnet test 全部通过","Status":"Pending"}],"RequiredArtifacts":[{"Type":"file_contains","Path":"src/UserService.cs","Text":"OrdinalIgnoreCase"}],"ForbiddenStates":[],"ForbiddenPaths":[],"RiskLevel":"Medium","ComplexityLevel":2,"UnsafeIfDependencyFallbackPassed":false},
- {"Id":"T2","Title":"登录前去掉用户名首尾空白","Description":"## 阶段目标\n修复用户名首尾带空白时登录失败的缺陷，并用回归用例固定下来。\n\n## 阶段范围\n只改 tests/UserServiceTests.cs 和 src/UserService.cs 的比较处；不改其他行为。\n\n## 关键任务\n- 新增用户名首尾带空白的登录回归用例\n- 比较前对用户名调用 Trim\n\n## 任务执行顺序\n1. 新增回归用例 → 复现缺陷\n2. 修改 UserService.cs → 比较前去掉首尾空白\n3. 运行 dotnet test → 全部通过\n\n## 涉及模块或服务\n- UserService 及其测试\n\n## 主要技术改动点\n- 新增 1 个回归测试\n- 比较前 Trim 用户名","TaskType":"code","Status":"Pending","StageId":3,"Dependencies":["T1"],"Inputs":["tests/UserServiceTests.cs","src/UserService.cs"],"Outputs":["tests/UserServiceTests.cs","src/UserService.cs"],"ChecklistItems":[{"Id":"T2-C1","Text":"新增首尾带空白的登录用例","Status":"Pending"},{"Id":"T2-C2","Text":"比较前去掉首尾空白","Status":"Pending"},{"Id":"T2-C3","Text":"dotnet test 全部通过","Status":"Pending"}],"RequiredArtifacts":[{"Type":"file_contains","Path":"src/UserService.cs","Text":"Trim"}],"ForbiddenStates":[],"ForbiddenPaths":[],"RiskLevel":"Medium","ComplexityLevel":2,"UnsafeIfDependencyFallbackPassed":false}
+ {"Id":"T1","Title":"登录比较用户名时忽略大小写","Description":"## 阶段目标\n修复用户名大小写敏感的缺陷，并用回归用例固定下来。\n\n## 阶段范围\n只改 tests/UserServiceTests.cs 和 src/UserService.cs 的比较处；不改其他行为。\n\n## 关键任务\n- 读取 UserServiceTests.cs 了解现有风格\n- 新增用大写用户名登录的回归用例\n- 修改比较为忽略大小写\n\n## 任务执行顺序\n1. 读取测试文件 → 了解断言风格\n2. 新增回归用例 → 复现缺陷\n3. 修改 UserService.cs → 比较忽略大小写\n4. 运行 dotnet test → 全部通过\n\n## 涉及模块或服务\n- UserService 及其测试\n\n## 主要技术改动点\n- 新增 1 个回归测试\n- 用户名比较改为 OrdinalIgnoreCase","TaskType":"code","Status":"Pending","StageId":3,"Dependencies":[],"Inputs":["tests/UserServiceTests.cs","src/UserService.cs"],"Outputs":["tests/UserServiceTests.cs","src/UserService.cs"],"ChecklistItems":[{"Id":"T1-C1","Text":"新增大小写不同的登录用例","Status":"Pending"},{"Id":"T1-C2","Text":"修改比较为忽略大小写","Status":"Pending"},{"Id":"T1-C3","Text":"dotnet test 全部通过","Status":"Pending"}],"RequiredArtifacts":[{"Type":"file_contains","Path":"src/UserService.cs","Text":"OrdinalIgnoreCase"}],"ForbiddenStates":[],"ForbiddenPaths":[],"WriteScope":null,"RiskLevel":"Medium","ComplexityLevel":2,"UnsafeIfDependencyFallbackPassed":false},
+ {"Id":"T2","Title":"登录前去掉用户名首尾空白","Description":"## 阶段目标\n修复用户名首尾带空白时登录失败的缺陷，并用回归用例固定下来。\n\n## 阶段范围\n只改 tests/UserServiceTests.cs 和 src/UserService.cs 的比较处；不改其他行为。\n\n## 关键任务\n- 新增用户名首尾带空白的登录回归用例\n- 比较前对用户名调用 Trim\n\n## 任务执行顺序\n1. 新增回归用例 → 复现缺陷\n2. 修改 UserService.cs → 比较前去掉首尾空白\n3. 运行 dotnet test → 全部通过\n\n## 涉及模块或服务\n- UserService 及其测试\n\n## 主要技术改动点\n- 新增 1 个回归测试\n- 比较前 Trim 用户名","TaskType":"code","Status":"Pending","StageId":3,"Dependencies":["T1"],"Inputs":["tests/UserServiceTests.cs","src/UserService.cs"],"Outputs":["tests/UserServiceTests.cs","src/UserService.cs"],"ChecklistItems":[{"Id":"T2-C1","Text":"新增首尾带空白的登录用例","Status":"Pending"},{"Id":"T2-C2","Text":"比较前去掉首尾空白","Status":"Pending"},{"Id":"T2-C3","Text":"dotnet test 全部通过","Status":"Pending"}],"RequiredArtifacts":[{"Type":"file_contains","Path":"src/UserService.cs","Text":"Trim"}],"ForbiddenStates":[],"ForbiddenPaths":[],"WriteScope":null,"RiskLevel":"Medium","ComplexityLevel":2,"UnsafeIfDependencyFallbackPassed":false}
 ]}
 错误输出（禁止）：只生成 1 个任务，标题是"制定修复计划"，Description 写"仅制定计划，不批准、不修改项目代码、不运行测试"。
 这是错的：那是"本轮"的约束，不是要执行的工作；它会让后续没有任何代码任务可执行。任务必须描述批准之后要做的修改与验证，
@@ -1090,6 +1090,10 @@ public class DefaultCodexPlanner : ICodexPlanner
                 "type": "array",
                 "items": { "type": "string" }
               },
+              "WriteScope": {
+                "type": ["array", "null"],
+                "items": { "type": "string" }
+              },
               "RiskLevel": { "type": "string", "enum": ["Low", "Medium", "High"] },
               "ComplexityLevel": { "type": "integer", "enum": [1, 2, 3] },
               "UnsafeIfDependencyFallbackPassed": { "type": "boolean" }
@@ -1108,6 +1112,7 @@ public class DefaultCodexPlanner : ICodexPlanner
               "RequiredArtifacts",
               "ForbiddenStates",
               "ForbiddenPaths",
+              "WriteScope",
               "RiskLevel",
               "ComplexityLevel",
               "UnsafeIfDependencyFallbackPassed"

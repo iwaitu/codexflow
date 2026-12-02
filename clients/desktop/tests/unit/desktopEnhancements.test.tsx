@@ -1,4 +1,5 @@
 import React from 'react';
+import { apiClient } from '../../src/renderer/lib/apiClient';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { act, fireEvent, render, screen } from '@testing-library/react';
@@ -191,6 +192,31 @@ describe('P5 Desktop Enhancements (Notifications, Theme, i18n, Command Palette, 
     usePreferencesStore.getState().setNotificationsEnabled(false);
     useAppStore.getState().applySseEvent({ id: 5, event: 'plan_approval_requested', data: {} });
     expect(notifySpy).not.toHaveBeenCalled();
+  });
+
+  it('loads a new plan card when a development turn completes without an approval event', async () => {
+    const previous = useAppStore.getState();
+    const plan = {
+      planArtifactId: 'new-plan', version: '1', markdownHash: 'markdown', writeScopeHash: 'scope',
+      status: 'ReadyForApproval', goal: 'Update a test fixture', markdown: '# Plan', tasks: [],
+      hostRefusal: null, updatedAtUtc: '2026-12-03T00:00:00Z',
+    };
+    const getPlan = vi.spyOn(apiClient, 'getPlan').mockResolvedValue(plan);
+    const listJobs = vi.spyOn(apiClient, 'listJobs').mockResolvedValue([]);
+    try {
+      useAppStore.setState({
+        connection: await window.codexflow.getBackendConnection(),
+        activeSessionId: 'workspace-plan', activeWorkMode: 'Development', currentPlan: null,
+        isTurnRunning: true, asOfEventId: 0, refreshContextWindow: vi.fn().mockResolvedValue(undefined),
+      });
+      await act(async () => { useAppStore.getState().applySseEvent({ id: 1, event: 'done', data: {} }); });
+      expect(getPlan).toHaveBeenCalledWith(expect.anything(), 'workspace-plan');
+      expect(useAppStore.getState().currentPlan).toEqual(plan);
+    } finally {
+      getPlan.mockRestore();
+      listJobs.mockRestore();
+      useAppStore.setState(previous);
+    }
   });
 
   it('syncs theme, language, and minimizeToTrayOnClose to DOM and main process bridge', () => {

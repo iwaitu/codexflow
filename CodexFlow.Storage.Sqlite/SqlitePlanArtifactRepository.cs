@@ -107,6 +107,29 @@ public sealed class SqlitePlanArtifactRepository(SqliteConnectionFactory connect
         await transaction.CommitAsync(ct).ConfigureAwait(false);
     }
 
+    public async Task<bool> TrySaveCurrentAsync(PlanArtifactEntity artifact, DateTime expectedUpdatedAtUtc, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(artifact);
+        ct.ThrowIfCancellationRequested();
+        await using var connection = connections.Open();
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            UPDATE PlanArtifacts
+            SET Status = $status, TasksJson = $tasks, PreviewProjectedMarkdownHash = $previewHash,
+                ApprovalJson = $approval, ProjectionJson = $projection, UpdatedAtUtc = $updatedAt
+            WHERE Id = $id AND IsCurrent = 1 AND UpdatedAtUtc = $expected
+            """;
+        command.Parameters.AddWithValue("$id", artifact.Id);
+        command.Parameters.AddWithValue("$status", artifact.Status);
+        command.Parameters.AddWithValue("$tasks", artifact.TasksJson);
+        AddNullableText(command, "$previewHash", artifact.PreviewProjectedMarkdownHash);
+        AddNullableText(command, "$approval", artifact.ApprovalJson);
+        AddNullableText(command, "$projection", artifact.ProjectionJson);
+        command.Parameters.AddWithValue("$updatedAt", artifact.UpdatedAtUtc);
+        command.Parameters.AddWithValue("$expected", expectedUpdatedAtUtc);
+        return await command.ExecuteNonQueryAsync(ct).ConfigureAwait(false) == 1;
+    }
+
     private async Task<List<PlanArtifactEntity>> ReadAsync(string sql, string value, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();

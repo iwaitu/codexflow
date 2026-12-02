@@ -84,6 +84,7 @@ export interface StructuredPlanActionPayload {
   planArtifactId?: string;
   planVersion?: string;
   planHash?: string;
+  writeScopeHash?: string;
   idempotencyKey?: string;
   startExecution?: boolean;
   acceptExistingDependencyDebt?: boolean;

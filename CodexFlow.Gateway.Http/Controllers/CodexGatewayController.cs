@@ -1315,6 +1315,7 @@ public class GatewayStructuredActionRequest
     public string? PlanVersion { get; set; }
     /// <summary>Plan markdown hash the user acted on.</summary>
     public string? PlanHash { get; set; }
+    public string? WriteScopeHash { get; set; }
     /// <summary>Client idempotency key; repeats of the same key do not re-approve.</summary>
     public string? IdempotencyKey { get; set; }
     /// <summary>For approve: also start execution (default true).</summary>
@@ -1435,7 +1436,8 @@ public static class GatewayStructuredActionMapper
             request.StartExecution ?? true,
             request.AcceptExistingDependencyDebt ?? false,
             upgrades.Length == 0 ? null : upgrades.Distinct(StringComparer.OrdinalIgnoreCase).ToArray(),
-            request.AllowCompatibleDependencyRemediation ?? false);
+            request.AllowCompatibleDependencyRemediation ?? false,
+            request.WriteScopeHash);
         error = null;
         return true;
     }

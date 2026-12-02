@@ -177,6 +177,7 @@ public sealed class ArtifactDependencyRemediationJobs(
                 Approval: { } approval } &&
            plan.SessionId == manifest.SessionId && plan.Id == manifest.PlanArtifactId && plan.Version == manifest.PlanVersion &&
            PlanArtifactSupport.ComputeMarkdownHash(plan.Markdown) == manifest.PlanHash &&
+           PlanTaskWriteScope.MatchesApproval(plan) &&
            approval.ApprovedByUserId == manifest.UserId && approval.ApprovedMarkdownHash == manifest.PlanHash &&
            approval.ApprovedPlanVersion == manifest.PlanVersion;
 
@@ -255,6 +256,14 @@ public sealed class ArtifactDependencyRemediationJobs(
 
     private static bool CanRepairLockfile(PlanArtifact plan, string root)
     {
+        if (plan.Approval?.ApprovedWriteScopeHash is not null)
+        {
+            return !plan.Tasks.Any(task => PlanTaskWriteScope.TryNormalize(task.ForbiddenPaths ?? [], out var excluded) &&
+                    excluded.Any(path => string.Equals(path.TrimEnd('/'), NpmArtifactRepair.LockfilePath, StringComparison.OrdinalIgnoreCase))) &&
+                plan.Tasks.Any(task => PlanTaskWriteScope.TryResolve(task, out var approved) &&
+                    approved.Allows(NpmArtifactRepair.LockfilePath));
+        }
+
         var scopes = plan.Tasks.Select(task => TaskFileScopeGuard.BuildTaskFileScope(task, root)).ToArray();
         return !scopes.Any(scope => scope.DisallowedDirectories.Contains(NpmArtifactRepair.LockfilePath)) &&
             scopes.Any(scope => scope.DeclaredOutputFiles.Contains(NpmArtifactRepair.LockfilePath, StringComparer.Ordinal) &&

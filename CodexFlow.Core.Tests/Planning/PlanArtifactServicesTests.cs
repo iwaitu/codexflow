@@ -7,6 +7,11 @@ using CodexFlow.Core.Agents;
 using CodexFlow.Core.Models;
 using CodexFlow.Core.Planning.Artifacts;
 using CodexFlow.Core.Services;
+using CodexFlow.Orchestration.Jobs;
+using CodexFlow.Storage.Sqlite;
+using Microsoft.Data.Sqlite;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
@@ -16,6 +21,129 @@ namespace CodexFlow.Core.Tests.Planning;
 
 public sealed class PlanArtifactServicesTests
 {
+    [Fact]
+    public async Task StructuredScope_PersistsApprovalAndProjectionInSqliteAndRejectsAnEditedPreview()
+    {
+        var dir = Directory.CreateTempSubdirectory("codexflow-write-scope-");
+        try
+        {
+            await using var services = new ServiceCollection().AddLogging()
+                .AddTestSqliteStorage(Path.Combine(dir.FullName, "state.db")).BuildServiceProvider();
+            await using var scope = services.CreateAsyncScope();
+            await scope.ServiceProvider.GetRequiredService<JobDbContext>().Database.MigrateAsync();
+            var store = scope.ServiceProvider.GetRequiredService<IPlanArtifactStore>();
+            var artifact = new PlanArtifact { SessionId = "session", Markdown = "# Upload fixture", Status = PlanArtifactStatus.ReadyForApproval };
+            artifact.PreviewProjectedMarkdownHash = PlanArtifactSupport.ComputeMarkdownHash(artifact.Markdown);
+            var task = CreateCodeTask("T4");
+            task.WriteScope = ["src/upload/", "tests/fixture.test.mjs"];
+            artifact.Tasks.Add(task);
+            await store.SaveAsync(artifact);
+            await store.SetCurrentAsync(artifact.SessionId, artifact.Id);
+            var stale = (await store.GetAsync(artifact.Id))!;
+            await store.SaveAsync(artifact);
+            Assert.False(await store.TrySaveCurrentAsync(stale, stale.UpdatedAtUtc));
+
+            Assert.True(PlanTaskWriteScope.TryComputeDigest(artifact.Tasks, out var digest));
+            var approved = await new DefaultPlanApprovalService(store).ApproveWriteScopeAsync(
+                artifact.Id, "user", null, false, false,
+                new ApprovedWriteScopeConsent(artifact.Version, artifact.PreviewProjectedMarkdownHash, digest!), default);
+            var result = await new DefaultPlanProjectionService(Mock.Of<ICodexPlanner>(), store,
+                NullLogger<DefaultPlanProjectionService>.Instance).ProjectAsync(approved, new CodexSession { Id = artifact.SessionId });
+            Assert.True(result.Success, string.Join(", ", result.Errors));
+            var persisted = (await store.GetCurrentAsync(artifact.SessionId))!;
+            Assert.True(PlanTaskWriteScope.MatchesApproval(persisted));
+            Assert.Equal(task.WriteScope, Assert.Single(persisted.Tasks).WriteScope);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            dir.Delete(recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StructuredScope_RequiresMatchingConsentAndSurvivesOnlyNonScopeProjectionRepairs(bool grantAnotherPath)
+    {
+        var store = new InMemoryPlanArtifactStore();
+        var markdown = "# Update upload validation";
+        var hash = PlanArtifactSupport.ComputeMarkdownHash(markdown);
+        var task = CreateCodeTask("T4");
+        task.WriteScope = ["src/upload/", "tests/personalKnowledge.test.mjs"];
+        task.ForbiddenPaths = ["src/upload/private.txt"];
+        task.ChecklistItems.Clear();
+        var artifact = new PlanArtifact
+        {
+            SessionId = "session", Status = PlanArtifactStatus.ReadyForApproval,
+            Markdown = markdown, PreviewProjectedMarkdownHash = hash
+        };
+        artifact.ReplaceTasks([task]);
+        await store.SaveAsync(artifact);
+        Assert.True(PlanTaskWriteScope.TryComputeDigest(artifact.Tasks, out var scopeHash));
+
+        var approval = new DefaultPlanApprovalService(store);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => approval.ApproveAsync(artifact.Id, "user"));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => approval.ApproveWriteScopeAsync(
+            artifact.Id, "user", null, false, false, new ApprovedWriteScopeConsent(artifact.Version, hash, "stale"), default));
+        var approved = await approval.ApproveWriteScopeAsync(artifact.Id, "user", null, false, false,
+            new ApprovedWriteScopeConsent(artifact.Version, hash, scopeHash!), default);
+        Assert.Equal(scopeHash, approved.Approval?.ApprovedWriteScopeHash);
+
+        var repaired = CreateCodeTask("T4");
+        repaired.WriteScope = grantAnotherPath ? ["src/upload/", "tests/"] : task.WriteScope;
+        repaired.ForbiddenPaths = task.ForbiddenPaths;
+        var planner = new Mock<ICodexPlanner>();
+        planner.Setup(p => p.GeneratePlanAsync(It.IsAny<CodexSession>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<CodexTask> { repaired });
+        var projection = new DefaultPlanProjectionService(planner.Object, store, NullLogger<DefaultPlanProjectionService>.Instance);
+        var result = await projection.ProjectAsync(approved, new CodexSession { Id = artifact.SessionId });
+        Assert.Equal(!grantAnotherPath, result.Success);
+        Assert.Equal(hash, result.Artifact.Approval?.ApprovedMarkdownHash);
+        if (!grantAnotherPath)
+        {
+            Assert.Equal(PlanArtifactStatus.ReadyToExecute, result.Artifact.Status);
+            Assert.Equal(task.WriteScope, Assert.Single(result.Tasks).WriteScope);
+        }
+    }
+
+    [Theory]
+    [InlineData("/")]
+    [InlineData("../other.js")]
+    [InlineData("src/**")]
+    [InlineData("C:/repo/src")]
+    [InlineData("src/.git/config")]
+    [InlineData("src/malformed. ")]
+    public void StructuredScope_DoesNotGrantAmbiguousPaths(string path)
+    {
+        var task = CreateCodeTask("T1");
+        task.WriteScope = [path];
+        Assert.False(PlanTaskWriteScope.TryComputeDigest([task], out _));
+        Assert.False(TaskFileScopeGuard.IsPathInScope("src/malformed.js",
+            TaskFileScopeGuard.BuildTaskFileScope(task, useApprovedWriteScope: true)));
+    }
+
+    [Fact]
+    public void StructuredScope_HashesTaskOrderDependenciesAndExclusionsAndFindsSegmentOverlap()
+    {
+        var first = CreateCodeTask("T1");
+        first.WriteScope = ["src/upload/"];
+        var second = CreateCodeTask("T2");
+        second.WriteScope = ["src/upload/handler.js"];
+        var third = CreateCodeTask("T3");
+        third.WriteScope = ["src/uploader/"];
+        Assert.Equal(["T2"], PlanTaskWriteScope.FindOverlappingTasks(first, [first, second, third]));
+        Assert.True(PlanTaskWriteScope.TryComputeDigest([first, second, third], out var original));
+        Assert.True(PlanTaskWriteScope.TryComputeDigest([second, first, third], out var reordered));
+        Assert.NotEqual(original, reordered);
+        second.Dependencies.Add("T1");
+        Assert.True(PlanTaskWriteScope.TryComputeDigest([first, second, third], out var dependent));
+        Assert.NotEqual(original, dependent);
+        first.ForbiddenPaths = ["src/upload/private/"];
+        Assert.True(PlanTaskWriteScope.TryComputeDigest([first, second, third], out var excluded));
+        Assert.NotEqual(dependent, excluded);
+    }
+
     [Fact]
     public async Task WorkspacePlanFileService_WriteAsync_InvalidatesProjectedPlan()
     {

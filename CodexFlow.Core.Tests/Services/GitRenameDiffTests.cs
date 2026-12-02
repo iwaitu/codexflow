@@ -4,6 +4,7 @@
 
 using System.Diagnostics;
 using CodexFlow.Core.Agents;
+using CodexFlow.Core.Models;
 using CodexFlow.Core.Services;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
@@ -19,6 +20,32 @@ public class GitRenameDiffTests : IDisposable
     private readonly string _repo = Path.Combine(Path.GetTempPath(), "cf-rename-" + Guid.NewGuid().ToString("N"));
 
     public GitRenameDiffTests() => Directory.CreateDirectory(_repo);
+
+    [Fact]
+    public async Task ApprovedScope_ReviewsBothRenamePathsAndCumulativeChangesFromTheTaskBase()
+    {
+        var (initial, previousTaskHead) = RenameCommit("legacy.txt", "docs/prior.txt");
+        var fixture = Path.Combine(_repo, "fixture.test.mjs");
+        File.WriteAllText(fixture, "updated test fixture");
+        Git("add", "fixture.test.mjs");
+        Git("commit", "-q", "-m", "partial");
+        var retryBase = Git("rev-parse", "HEAD");
+        Git("mv", "docs/prior.txt", "src.txt");
+        Git("commit", "-q", "-m", "retry");
+        var candidate = Git("rev-parse", "HEAD");
+        var scope = TaskFileScopeGuard.BuildTaskFileScope(new CodexTask
+        {
+            WriteScope = ["fixture.test.mjs", "src.txt"]
+        }, useApprovedWriteScope: true);
+
+        var inspector = new GitArtifactInspector();
+        var changes = await inspector.GetChangedPathsAsync(_repo, previousTaskHead, candidate, default);
+        Assert.Contains("fixture.test.mjs", changes);
+        Assert.DoesNotContain("legacy.txt", changes);
+        Assert.Equal(["docs/prior.txt"], changes.Where(path => !TaskFileScopeGuard.IsPathInScope(path, scope)).ToArray());
+        Assert.True(CodexFlow.Services.Background.TaskBaseCommit.MatchesCheckpoint(previousTaskHead, retryBase, retryBase));
+        Assert.False(CodexFlow.Services.Background.TaskBaseCommit.MatchesCheckpoint(previousTaskHead, initial, retryBase));
+    }
 
     public void Dispose()
     {
