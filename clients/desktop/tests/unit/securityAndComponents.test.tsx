@@ -398,6 +398,84 @@ describe('Security boundary & MVP interactive cards', () => {
     );
   });
 
+  it('shows the exact file authorization being approved for an upload task', async () => {
+    const submitPlan = vi.fn().mockResolvedValue({ ok: true, status: 202 });
+    installMockBridge({ submitPlanChatAction: submitPlan });
+
+    render(
+      <PlanApprovalCard
+        sessionId="sess-upload"
+        conversationId={null}
+        plan={{
+          planArtifactId: 'plan-upload', version: '1', markdownHash: 'plan-hash', writeScopeHash: 'scope-hash',
+          status: 'ReadyForApproval', goal: 'Update uploads', markdown: '# Plan', hostRefusal: null,
+          updatedAtUtc: '2026-11-16T00:00:00Z',
+          tasks: [{
+            id: 'T4', title: 'Update upload validation', description: '', taskType: 'code', status: 'Pending',
+            dependencies: ['T3'], resultNotes: null, outputs: ['src/upload/validate.js'],
+            writeScope: ['src/upload/', 'tests/personalKnowledge.test.mjs'],
+            forbiddenPaths: ['src/upload/private.js'], sharedWriteTasks: ['T5'],
+          }],
+        }}
+        executionBackend="Local"
+        controlPlaneAvailable
+        onSubmitted={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText('主要交付')).toBeVisible();
+    expect(screen.getByText('src/upload/、tests/personalKnowledge.test.mjs')).toBeVisible();
+    expect(screen.getByText('src/upload/private.js')).toBeVisible();
+    expect(screen.getByText('写入范围重叠，按计划顺序执行')).toBeVisible();
+    await act(async () => { fireEvent.click(screen.getByText('仅批准')); });
+    expect(submitPlan).toHaveBeenCalledWith(expect.objectContaining({
+      structuredAction: expect.objectContaining({ planHash: 'plan-hash', writeScopeHash: 'scope-hash' }),
+    }));
+  });
+
+  it('offers Agree and Later above the composer with the existing plan approval behavior', async () => {
+    const submitPlan = vi.fn().mockResolvedValue({ ok: true, status: 202 });
+    installMockBridge({ submitPlanChatAction: submitPlan });
+    const target = document.createElement('div');
+    document.body.append(target);
+    const onSubmitted = vi.fn();
+    const plan: SessionPlan = {
+      planArtifactId: 'plan-9', version: '2', markdownHash: 'hash-abc', writeScopeHash: 'scope-abc',
+      status: 'ReadyForApproval', goal: 'Fix', markdown: '# Plan', tasks: [], hostRefusal: null,
+      updatedAtUtc: '2026-12-03T00:00:00Z',
+    };
+    function TestCard({ visible }: { visible: boolean }) {
+      const [dismissed, dismiss] = React.useState(false);
+      return <PlanApprovalCard
+        sessionId="sess-1" conversationId="conv-1" plan={plan} executionBackend="Local"
+        controlPlaneAvailable onSubmitted={onSubmitted}
+        approvalPromptTarget={visible && !dismissed ? target : null}
+        onDismissApprovalPrompt={() => dismiss(true)}
+      />;
+    }
+    try {
+      const { rerender } = render(<TestCard visible key="later" />);
+      fireEvent.click(screen.getByRole('button', { name: '稍后' }));
+      expect(screen.queryByRole('region', { name: '计划待审批' })).toBeNull();
+      expect(submitPlan).not.toHaveBeenCalled();
+      expect(screen.getByRole('button', { name: '批准并执行' })).toBeEnabled();
+
+      rerender(<TestCard visible key="agree" />);
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: '同意' })); });
+      expect(submitPlan).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+        sessionId: 'sess-1', conversationId: 'conv-1', message: '同意',
+        structuredAction: expect.objectContaining({
+          action: 'approve', planArtifactId: 'plan-9', planVersion: '2', planHash: 'hash-abc',
+          writeScopeHash: 'scope-abc', startExecution: true,
+        }),
+      }));
+      expect(onSubmitted).toHaveBeenCalledOnce();
+      expect(screen.queryByRole('region', { name: '计划待审批' })).toBeNull();
+    } finally {
+      target.remove();
+    }
+  });
+
   it('requires fresh dependency remediation consent for a revised plan', async () => {
     const submitPlan = vi.fn().mockResolvedValue({ ok: true, status: 202 });
     installMockBridge({ submitPlanChatAction: submitPlan });

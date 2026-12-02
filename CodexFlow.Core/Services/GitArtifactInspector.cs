@@ -154,6 +154,20 @@ public sealed class GitArtifactInspector
         }
     }
 
+    internal async Task<IReadOnlyList<string>> GetChangedPathsAsync(
+        string repository, string baseline, string head, CancellationToken ct)
+    {
+        if (!IsCommit(baseline) || !IsCommit(head))
+        {
+            throw new ArgumentException("Both revisions must be full commit identifiers.");
+        }
+
+        var paths = await GitAsync(repository,
+            ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", baseline, head, "--"],
+            ct).ConfigureAwait(false);
+        return paths.Split('\0', StringSplitOptions.RemoveEmptyEntries);
+    }
+
     /// <summary>
     /// Looks <paramref name="worktreePath"/> up in the registry of the repository at <paramref name="repositoryRoot"/>. The registry
     /// lives inside that repository's <c>.git</c> (written by <c>git worktree add</c>), so a directory with a hand-written

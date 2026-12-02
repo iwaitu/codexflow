@@ -107,10 +107,22 @@ public static class ApprovalArguments
     internal const string AllowCompatibleDependencyRemediation = "allow_compatible_dependency_remediation";
     // Identity comparison keeps JSON/model tool arguments from granting consent on any tool entry point.
     internal static object CompatibleDependencyRemediationConsent { get; } = new();
+    internal const string WriteScopeConsent = "approved_write_scope";
+}
+
+public sealed class ApprovedWriteScopeConsent
+{
+    internal ApprovedWriteScopeConsent(string version, string markdownHash, string writeScopeHash)
+        => (Version, MarkdownHash, WriteScopeHash) = (version, markdownHash, writeScopeHash);
+
+    public string Version { get; }
+    public string MarkdownHash { get; }
+    public string WriteScopeHash { get; }
 }
 
 public sealed class PlanApprovalRecord
 {
+    public string? ApprovedWriteScopeHash { get; set; }
     public string ApprovedByUserId { get; set; } = string.Empty;
     public DateTime ApprovedAtUtc { get; set; } = DateTime.UtcNow;
     public string Mode { get; set; } = "manual";

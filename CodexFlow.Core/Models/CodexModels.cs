@@ -52,6 +52,9 @@ public class CodexTask
     /// </summary>
     public IReadOnlyList<string>? ForbiddenPaths { get; set; }
 
+    /// <summary>Approved workspace-relative file paths and directory paths ending in '/'. Null denotes a legacy task.</summary>
+    public IReadOnlyList<string>? WriteScope { get; set; }
+
     /// <summary>
     /// 任务风险等级: Low, Medium, High (Level 3 新增)
     /// </summary>

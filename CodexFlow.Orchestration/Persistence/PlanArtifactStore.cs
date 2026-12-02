@@ -39,6 +39,21 @@ public class PlanArtifactStore(IPlanArtifactRepository repository) : IPlanArtifa
     public Task SetCurrentAsync(string sessionId, string planArtifactId, CancellationToken ct = default)
         => repository.SetCurrentAsync(sessionId, planArtifactId, ct);
 
+    public async Task<bool> TrySaveCurrentAsync(PlanArtifact artifact, DateTime expectedUpdatedAtUtc, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(artifact);
+        var entity = ToEntity(artifact);
+        var timestamp = entity.UpdatedAtUtc;
+        entity.UpdatedAtUtc = timestamp.AddTicks(-(timestamp.Ticks % 10));
+        if (!await repository.TrySaveCurrentAsync(entity, expectedUpdatedAtUtc, ct).ConfigureAwait(false))
+        {
+            return false;
+        }
+
+        artifact.UpdatedAtUtc = entity.UpdatedAtUtc;
+        return true;
+    }
+
     private static PlanArtifact ToModel(PlanArtifactEntity entity)
     {
         var artifact = new PlanArtifact

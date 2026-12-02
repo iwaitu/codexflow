@@ -3,6 +3,8 @@
 // If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using CodexFlow.Core.Execution;
+using CodexFlow.Core.Agents;
+using CodexFlow.Core.Models;
 using Xunit;
 
 namespace CodexFlow.Core.Tests.Execution;
@@ -74,6 +76,33 @@ public class GuestTarAnalyzerTests : IDisposable
     private readonly string _staging = IsolationTestSupport.NewTempDir("stg");
 
     public void Dispose() => IsolationTestSupport.Cleanup(_staging);
+
+    [Fact]
+    public void ApprovedScope_ExportsExistingModuleAndFixtureButRejectsExcludedAndUnrelatedFiles()
+    {
+        var task = new CodexTask
+        {
+            WriteScope = ["src/upload/", "tests/personalKnowledge.test.mjs"],
+            ForbiddenPaths = ["src/upload/private.js"]
+        };
+        var host = TaskFileScopeGuard.BuildTaskFileScope(task, useApprovedWriteScope: true);
+        var scope = TrustedExecutionContextFactory.ToExportScope(host);
+        var baseline = Baseline(("src/upload/validate.js", "old"), ("tests/personalKnowledge.test.mjs", "old fixture"),
+            ("src/upload/Private.js", "old private"), ("src/upload/obsolete.js", "old"));
+        var result = Analyze(t => t.File("workspace/src/upload/validate.js", "new")
+            .File("workspace/tests/personalKnowledge.test.mjs", "fixture with MIME and size")
+            .File("workspace/src/upload/Private.js", "new private")
+            .File("workspace/src/upload/new.js", "new")
+            .File("workspace/tests/unrelated.test.mjs", "unrelated"), baseline, scope);
+
+        Assert.Equal(["src/upload/Private.js", "tests/unrelated.test.mjs"],
+            result.Rejections.Select(item => item.Path).Order(StringComparer.Ordinal).ToArray());
+        Assert.Contains(result.Changes, change => change.Path == "src/upload/obsolete.js" && change.Kind == GuestChangeKind.Delete);
+        foreach (var change in result.Changes)
+        {
+            Assert.Equal(scope.Allows(change.Path), TaskFileScopeGuard.IsPathInScope(change.Path, host));
+        }
+    }
 
     private static Dictionary<string, BaselineEntry> Baseline(params (string Path, string Content)[] files)
         => files.ToDictionary(f => f.Path, f => new BaselineEntry(IsolationTestSupport.Sha(f.Content), f.Content.Length), StringComparer.Ordinal);

@@ -7,6 +7,7 @@ using CodexFlow.Core.Abstractions;
 using CodexFlow.Core.Agents;
 using CodexFlow.Core.Agents.Tools;
 using CodexFlow.Core.Constants;
+using CodexFlow.Core.Execution;
 using CodexFlow.Core.Models;
 using CodexFlow.Core.Planning.Artifacts;
 using CodexFlow.Core.Protocols;
@@ -335,6 +336,56 @@ public sealed class PlanTaskDispatchService(
             var boundPlan = planStore is null ? null : await planStore.GetCurrentAsync(request.SessionId, ct).ConfigureAwait(false);
             if (boundPlan is not null)
             {
+                if (PlanTaskRetryBinding.RequiresWriteScope(null, boundPlan))
+                {
+                    var boundTask = boundPlan.Tasks.FirstOrDefault(t => t.Id == target.Id);
+                    var precedingTasks = boundPlan.Tasks.TakeWhile(t => t.Id != target.Id);
+                    if (boundPlan.SessionId != request.SessionId ||
+                        boundPlan.Status is not (PlanArtifactStatus.ReadyToExecute or PlanArtifactStatus.Executing) ||
+                        boundPlan.Approval is not { ApprovedWriteScopeHash: { } approvedScopeHash } approval ||
+                        approval.ApprovedByUserId != request.UserId ||
+                        approval.ApprovedPlanVersion != boundPlan.Version ||
+                        approval.ApprovedMarkdownHash != PlanArtifactSupport.ComputeMarkdownHash(boundPlan.Markdown) ||
+                        !PlanTaskWriteScope.MatchesApproval(boundPlan) ||
+                        boundTask is null || ResolveWorkerTypeForTask(boundTask) != workerType ||
+                        precedingTasks.Any(earlier => !latestSession.Plan.Any(t => t.Id == earlier.Id &&
+                            t.Status is CodexTaskStatus.Success or CodexTaskStatus.CompletedWithWarnings)))
+                    {
+                        return new PlanTaskDispatchResult(PlanTaskDispatchStatus.PlanInvalid,
+                            "已批准的任务范围或执行顺序已变化。请刷新计划后继续。", target.Id);
+                    }
+
+                    jobPayload["writeScopeHash"] = approvedScopeHash;
+                    jobPayload["prompt"] = BuildWorkerExecutionPrompt(boundTask, workerType);
+                    if (workerType == WorkerType.Forge)
+                    {
+                        var git = planScope.ServiceProvider.GetService<IGitService>();
+                        var predecessor = precedingTasks.LastOrDefault(CodexTaskClassifier.IsCodeExecutionTask);
+                        string? taskBase;
+                        if (predecessor is null)
+                        {
+                            taskBase = git is null ? null : await git.GetHeadHashAsync(executionWorkspacePath).ConfigureAwait(false);
+                        }
+                        else
+                        {
+                            var precedingJob = await PlanTaskRetryBinding.FindLatestAsync(jobs, request.SessionId, predecessor.Id,
+                                WorkerJobTypes.ToJobType(WorkerType.Forge), boundPlan, ct).ConfigureAwait(false);
+                            var manifest = precedingJob?.StatusCode == BackgroundJobStatus.Completed
+                                ? ForgeArtifactManifestFactory.ParseManifest(precedingJob.ResultPayloadJson) : null;
+                            taskBase = manifest?.TaskId == predecessor.Id ? manifest.HeadCommit : null;
+                        }
+
+                        if (!PinnedCommitSnapshotBuilder.IsFullCommitId(taskBase))
+                        {
+                            return new PlanTaskDispatchResult(PlanTaskDispatchStatus.PlanInvalid,
+                                "无法确认任务开始时的 Git 提交，请恢复工作树后继续。", target.Id);
+                        }
+
+                        jobPayload[TaskBaseCommit.PayloadKey] = taskBase;
+                        jobPayload["baseRef"] = taskBase;
+                    }
+                }
+
                 jobPayload["planArtifactId"] = boundPlan.Id;
                 jobPayload["planVersion"] = boundPlan.Version;
                 jobPayload["planHash"] = PlanArtifactSupport.ComputeMarkdownHash(boundPlan.Markdown);
@@ -389,10 +440,11 @@ public sealed class PlanTaskDispatchService(
                                          Directory.Exists(retainedShadowPath);
             var worktreeKey = canReuseRetainedShadow && !string.IsNullOrWhiteSpace(request.PreviousWorktreeKey)
                 ? request.PreviousWorktreeKey
-                : string.IsNullOrWhiteSpace(target.Id) ? $"forge-{Guid.NewGuid():N}" : target.Id;
+                : jobPayload["writeScopeHash"] is not null || string.IsNullOrWhiteSpace(target.Id)
+                    ? $"forge-{Guid.NewGuid():N}" : target.Id;
 
             jobPayload["worktreeKey"] = worktreeKey;
-            if (!string.IsNullOrWhiteSpace(request.PreviousCommitHash))
+            if (jobPayload[TaskBaseCommit.PayloadKey] is null && !string.IsNullOrWhiteSpace(request.PreviousCommitHash))
             {
                 jobPayload["baseRef"] = request.PreviousCommitHash;
             }
@@ -1019,7 +1071,8 @@ public sealed class PlanTaskDispatchService(
         if (projection == null ||
             string.IsNullOrWhiteSpace(approvedHash) ||
             string.IsNullOrWhiteSpace(projectedHash) ||
-            !string.Equals(approvedHash, projectedHash, StringComparison.Ordinal))
+            !string.Equals(approvedHash, projectedHash, StringComparison.Ordinal) ||
+            !PlanTaskWriteScope.MatchesApproval(artifact))
         {
             return "⛔ 当前计划审批版本与任务投影版本不一致，不能启动执行。请重新投影任务。";
         }

@@ -5662,6 +5662,7 @@ export type components = {
             planHash?: null | string;
             planVersion?: null | string;
             startExecution?: null | boolean;
+            writeScopeHash?: null | string;
         };
         GenerateSkillCandidateRequest: {
             clientRequestId: string;
@@ -5807,11 +5808,15 @@ export type components = {
         PlanTaskItemDto: {
             dependencies: string[];
             description: string;
+            forbiddenPaths?: null | string[];
             id: string;
+            outputs?: null | string[];
             resultNotes: null | string;
+            sharedWriteTasks?: null | string[];
             status: string;
             taskType: string;
             title: string;
+            writeScope?: null | string[];
         };
         PluginConnectionDto: {
             credentialRevision?: string;
@@ -5964,6 +5969,7 @@ export type components = {
             /** Format: date-time */
             updatedAtUtc: string;
             version: string;
+            writeScopeHash?: null | string;
         };
         SessionSnapshotDto: {
             activeConversationId: null | string;

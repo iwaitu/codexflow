@@ -377,6 +377,7 @@ public sealed class ForgeArtifactVerificationService(
             return "ArtifactPlanChanged";
         if (plan.Approval?.ApprovedByUserId != userId || plan.Approval.ApprovedMarkdownHash != manifest.PlanHash ||
             plan.Approval.ApprovedPlanVersion != manifest.PlanVersion ||
+            !PlanTaskWriteScope.MatchesApproval(plan) ||
             plan.Status is PlanArtifactStatus.Rejected or PlanArtifactStatus.Superseded or PlanArtifactStatus.Failed or
                 PlanArtifactStatus.Draft or PlanArtifactStatus.NeedsClarification or PlanArtifactStatus.ReadyForApproval)
             return "ArtifactPlanNotApproved";
@@ -386,6 +387,32 @@ public sealed class ForgeArtifactVerificationService(
             !required.SequenceEqual(manifest.RequiredTaskIds.Order(StringComparer.Ordinal), StringComparer.Ordinal) ||
             !required.Contains(manifest.TaskId, StringComparer.Ordinal)) return "ArtifactPlanTaskMismatch";
         var latest = LatestPlanJobs(jobs, manifest, supplemental ? manifest.JobId : null);
+        if (plan.Approval.ApprovedWriteScopeHash is { } scopeHash)
+        {
+            foreach (var task in plan.Tasks)
+            {
+                var completed = latest.FirstOrDefault(item => item.TaskId == task.Id && item.Status == BackgroundJobStatus.Completed);
+                if (completed is null ||
+                    !JObject.Parse(completed.PayloadJson).TryGetValue("writeScopeHash", out var jobScopeHash) ||
+                    jobScopeHash.Value<string>() != scopeHash)
+                {
+                    return "ArtifactPlanTaskMismatch";
+                }
+
+                if (task.WriteScope is null)
+                {
+                    continue;
+                }
+
+                var taskManifest = ForgeArtifactManifestFactory.ParseManifest(completed.ResultPayloadJson);
+                if (taskManifest is null || !PlanTaskWriteScope.TryResolve(task, out var scope) ||
+                    taskManifest.ScopeHash != TrustedExecutionContextFactory.ComputeScopeHash(scope) ||
+                    taskManifest.ChangedPaths.Any(path => !scope.Allows(path)))
+                {
+                    return "ArtifactTaskScopeMismatch";
+                }
+            }
+        }
         if (supplemental && !latest.Any(job => job.JobId == manifest.JobId && job.Status == BackgroundJobStatus.Completed &&
             job.JobType == ArtifactDependencyRemediationJobs.RepairType))
             return "ArtifactPlanIncomplete";

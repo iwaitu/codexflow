@@ -13,6 +13,8 @@ public interface IPlanArtifactStore
     Task<PlanArtifact?> GetCurrentAsync(string sessionId, CancellationToken ct = default);
     Task<IReadOnlyList<PlanArtifact>> ListBySessionAsync(string sessionId, CancellationToken ct = default);
     Task SaveAsync(PlanArtifact artifact, CancellationToken ct = default);
+    Task<bool> TrySaveCurrentAsync(PlanArtifact artifact, DateTime expectedUpdatedAtUtc, CancellationToken ct = default)
+        => Task.FromResult(false);
     Task SetCurrentAsync(string sessionId, string planArtifactId, CancellationToken ct = default);
 }
 
@@ -37,6 +39,10 @@ public interface IPlanApprovalService
     Task<PlanArtifact> ApproveWithDependencyRemediationAsync(
         string planArtifactId, string userId, string? feedback, bool acceptExistingDependencyDebt, CancellationToken ct)
         => throw new NotSupportedException("This host does not support dependency remediation approval.");
+    Task<PlanArtifact> ApproveWriteScopeAsync(
+        string planArtifactId, string userId, string? feedback, bool acceptExistingDependencyDebt,
+        bool allowCompatibleDependencyRemediation, ApprovedWriteScopeConsent consent, CancellationToken ct)
+        => throw new NotSupportedException("This host does not support structured task write approval.");
     Task<PlanArtifact> RejectAsync(string planArtifactId, string userId, string? feedback = null, CancellationToken ct = default);
 }
 

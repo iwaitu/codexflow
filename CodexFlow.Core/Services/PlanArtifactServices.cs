@@ -61,6 +61,19 @@ public sealed class InMemoryPlanArtifactStore : IPlanArtifactStore
         return Task.CompletedTask;
     }
 
+    public Task<bool> TrySaveCurrentAsync(PlanArtifact artifact, DateTime expectedUpdatedAtUtc, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(artifact);
+        if (!_currentBySession.TryGetValue(artifact.SessionId, out var id) || id != artifact.Id ||
+            !_artifacts.TryGetValue(id, out var previous) || previous.UpdatedAtUtc != expectedUpdatedAtUtc)
+        {
+            return Task.FromResult(false);
+        }
+
+        artifact.UpdatedAtUtc = DateTime.UtcNow;
+        return Task.FromResult(_artifacts.TryUpdate(id, Clone(artifact), previous));
+    }
+
     private static PlanArtifact? CloneOrNull(PlanArtifact? artifact) => artifact == null ? null : Clone(artifact);
 
     private static PlanArtifact Clone(PlanArtifact artifact)
@@ -232,15 +245,21 @@ public sealed class DefaultPlanApprovalService(IPlanArtifactStore store) : IPlan
         => ApproveAsync(planArtifactId, userId, feedback, ct: cancellationToken);
 
     public Task<PlanArtifact> ApproveAsync(string planArtifactId, string userId, string? feedback = null, bool acceptExistingDependencyDebt = false, CancellationToken ct = default)
-        => ApproveCoreAsync(planArtifactId, userId, feedback, acceptExistingDependencyDebt, false, ct);
+        => ApproveCoreAsync(planArtifactId, userId, feedback, acceptExistingDependencyDebt, false, null, ct);
 
     public Task<PlanArtifact> ApproveWithDependencyRemediationAsync(
         string planArtifactId, string userId, string? feedback, bool acceptExistingDependencyDebt, CancellationToken ct)
-        => ApproveCoreAsync(planArtifactId, userId, feedback, acceptExistingDependencyDebt, true, ct);
+        => ApproveCoreAsync(planArtifactId, userId, feedback, acceptExistingDependencyDebt, true, null, ct);
+
+    public Task<PlanArtifact> ApproveWriteScopeAsync(
+        string planArtifactId, string userId, string? feedback, bool acceptExistingDependencyDebt,
+        bool allowCompatibleDependencyRemediation, ApprovedWriteScopeConsent consent, CancellationToken ct)
+        => ApproveCoreAsync(planArtifactId, userId, feedback, acceptExistingDependencyDebt,
+            allowCompatibleDependencyRemediation, consent, ct);
 
     private async Task<PlanArtifact> ApproveCoreAsync(
         string planArtifactId, string userId, string? feedback, bool acceptExistingDependencyDebt,
-        bool allowCompatibleDependencyRemediation, CancellationToken ct)
+        bool allowCompatibleDependencyRemediation, ApprovedWriteScopeConsent? consent, CancellationToken ct)
     {
         var artifact = await LoadAsync(planArtifactId, ct).ConfigureAwait(false);
         if (artifact.Status != PlanArtifactStatus.ReadyForApproval)
@@ -248,20 +267,36 @@ public sealed class DefaultPlanApprovalService(IPlanArtifactStore store) : IPlan
             throw new InvalidOperationException("Only ReadyForApproval plans can be approved.");
         }
 
-        artifact.Status = PlanArtifactStatus.Approved;
         var approvedHash = PlanArtifactSupport.ComputeMarkdownHash(artifact.Markdown);
         PreservePreviewTasksIfCurrent(artifact, approvedHash);
+        if (!PlanTaskWriteScope.TryComputeDigest(artifact.Tasks, out var writeScopeHash) ||
+            writeScopeHash != consent?.WriteScopeHash ||
+            (consent is not null && (consent.MarkdownHash != approvedHash || consent.Version != artifact.Version)))
+        {
+            throw new InvalidOperationException("[approval_plan_changed] 文件授权范围有误、未确认或已变化，请查看最新计划并在计划卡上重新批准。");
+        }
+
+        artifact.Status = PlanArtifactStatus.Approved;
         artifact.Approval = new PlanApprovalRecord
         {
             ApprovedByUserId = userId ?? string.Empty,
             Feedback = feedback,
             ApprovedMarkdownHash = approvedHash,
+            ApprovedWriteScopeHash = writeScopeHash,
             ApprovedPlanVersion = artifact.Version,
             AcceptsExistingDependencyDebt = acceptExistingDependencyDebt,
             AllowsCompatibleDependencyRemediation = allowCompatibleDependencyRemediation
         };
         artifact.Projection = null;
-        await store.SaveAsync(artifact, ct).ConfigureAwait(false);
+        if (consent is null)
+        {
+            await store.SaveAsync(artifact, ct).ConfigureAwait(false);
+        }
+        else if (!await store.TrySaveCurrentAsync(artifact, artifact.UpdatedAtUtc, ct).ConfigureAwait(false))
+        {
+            throw new InvalidOperationException("[approval_plan_changed] 计划预览已更新，请刷新后重新批准。");
+        }
+
         return artifact;
     }
 
@@ -323,6 +358,12 @@ public sealed class DefaultPlanProjectionService(
             return Fail(artifact, "Approved markdown hash does not match current markdown.");
         }
 
+        if (!PlanTaskWriteScope.MatchesApproval(artifact))
+        {
+            return Fail(artifact, "Approved task write scope does not match the current preview.");
+        }
+
+        var structuredScope = artifact.Approval?.ApprovedWriteScopeHash is not null;
         List<CodexTask> tasks;
         var previewErrors = ValidateTasks(artifact.Tasks.ToList());
         if (artifact.Tasks.Count > 0 && previewErrors.Count == 0 &&
@@ -332,8 +373,11 @@ public sealed class DefaultPlanProjectionService(
         }
         else
         {
-            artifact.Status = PlanArtifactStatus.Projecting;
-            await store.SaveAsync(artifact, ct).ConfigureAwait(false);
+            if (!structuredScope)
+            {
+                artifact.Status = PlanArtifactStatus.Projecting;
+                await store.SaveAsync(artifact, ct).ConfigureAwait(false);
+            }
 
             var projectionPrompt = "请将以下已批准 Markdown 计划投影为完整 CodexTask[]。保持计划意图，不要新增范围。\n\n" + artifact.Markdown;
             projectionPrompt += "\n\n输出必须包含 Id、TaskType、Title、Description、Dependencies、StageId、RiskLevel、ComplexityLevel。" +
@@ -345,6 +389,7 @@ public sealed class DefaultPlanProjectionService(
             tasks = await planner.GeneratePlanAsync(session, projectionPrompt, ct).ConfigureAwait(false);
         }
 
+        ApplyProjectionScopePolicy(artifact, tasks);
         CodexTaskClassifier.NormalizePlan(tasks);
         PrepareProjectedTasksForExecution(tasks);
 
@@ -358,10 +403,17 @@ public sealed class DefaultPlanProjectionService(
                 "\n必须修正：\n" + string.Join("\n", errors) +
                 "\n每个代码任务必须含非空 ChecklistItems，每项包含 Id、Text、Status(Pending)，涵盖实际修改及回归验证。";
             tasks = await planner.GeneratePlanAsync(session, correction, ct).ConfigureAwait(false);
+            ApplyProjectionScopePolicy(artifact, tasks);
             CodexTaskClassifier.NormalizePlan(tasks);
             PrepareProjectedTasksForExecution(tasks);
             errors = ValidateTasks(tasks);
         }
+        if (!PlanTaskWriteScope.TryComputeDigest(tasks, out var writeScopeHash) ||
+            writeScopeHash != artifact.Approval?.ApprovedWriteScopeHash)
+        {
+            errors.Add("Projection changed the approved task write scope. Regenerate the plan and approve it again.");
+        }
+
         if (errors.Count > 0)
         {
             logger.LogWarning("Plan projection failed validation. PlanArtifactId={PlanArtifactId}, Errors={Errors}", artifact.Id, string.Join("; ", errors));
@@ -369,19 +421,48 @@ public sealed class DefaultPlanProjectionService(
             artifact.Projection = BuildProjection(currentHash, tasks, errors, []);
             artifact.PreviewProjectedMarkdownHash = null;
             artifact.ReplaceTasks(null);
-            await store.SaveAsync(artifact, ct).ConfigureAwait(false);
+            if (!await SaveProjectionAsync(artifact, structuredScope, ct).ConfigureAwait(false))
+            {
+                return Fail(artifact, "Plan changed while projecting the approved tasks.");
+            }
             return new PlanProjectionResult(false, artifact, tasks, errors, []);
         }
 
         artifact.ReplaceTasks(tasks);
         artifact.Projection = BuildProjection(currentHash, tasks, [], []);
         artifact.Status = PlanArtifactStatus.ReadyToExecute;
-        await store.SaveAsync(artifact, ct).ConfigureAwait(false);
+        if (!await SaveProjectionAsync(artifact, structuredScope, ct).ConfigureAwait(false))
+        {
+            return Fail(artifact, "Plan changed while projecting the approved tasks.");
+        }
+
         return new PlanProjectionResult(true, artifact, tasks, [], []);
+    }
+
+    private async Task<bool> SaveProjectionAsync(PlanArtifact artifact, bool structuredScope, CancellationToken ct)
+    {
+        if (structuredScope)
+        {
+            return await store.TrySaveCurrentAsync(artifact, artifact.UpdatedAtUtc, ct).ConfigureAwait(false);
+        }
+
+        await store.SaveAsync(artifact, ct).ConfigureAwait(false);
+        return true;
     }
 
     private static PlanProjectionResult Fail(PlanArtifact artifact, string error)
         => new(false, artifact, [], [error], []);
+
+    private static void ApplyProjectionScopePolicy(PlanArtifact artifact, IEnumerable<CodexTask> tasks)
+    {
+        if (artifact.Approval?.ApprovedWriteScopeHash is null)
+        {
+            foreach (var task in tasks)
+            {
+                task.WriteScope = null;
+            }
+        }
+    }
 
     private static void PrepareProjectedTasksForExecution(IEnumerable<CodexTask> tasks)
     {

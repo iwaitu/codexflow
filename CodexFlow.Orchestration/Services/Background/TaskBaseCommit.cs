@@ -13,6 +13,12 @@ internal static class TaskBaseCommit
 {
     /// <summary>The job payload key that holds the commit the task started from.</summary>
     public const string PayloadKey = "taskBaseCommit";
+    public const string CheckedHeadKey = "taskCheckedHead";
+
+    public static bool MatchesCheckpoint(string? baseline, string? head, string? checkedHead)
+        => IsFullCommitId(baseline) && IsFullCommitId(head) &&
+           (string.Equals(head, baseline, StringComparison.OrdinalIgnoreCase) ||
+            (IsFullCommitId(checkedHead) && string.Equals(head, checkedHead, StringComparison.OrdinalIgnoreCase)));
 
     /// <param name="recorded">The value in the payload, or null on the first attempt.</param>
     /// <param name="currentHead">HEAD of the worktree at the start of this attempt.</param>

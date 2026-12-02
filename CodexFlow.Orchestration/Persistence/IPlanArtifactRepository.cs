@@ -15,6 +15,8 @@ public interface IPlanArtifactRepository
 
     /// <summary>Inserts a non-current plan or updates an existing plan without changing its selection.</summary>
     Task SaveAsync(PlanArtifactEntity artifact, CancellationToken ct = default);
+    Task<bool> TrySaveCurrentAsync(PlanArtifactEntity artifact, DateTime expectedUpdatedAtUtc, CancellationToken ct = default)
+        => Task.FromResult(false);
 
     /// <summary>Selects the matching plan in this session. A missing selection clears the current plan for the session.</summary>
     Task SetCurrentAsync(string sessionId, string planArtifactId, CancellationToken ct = default);

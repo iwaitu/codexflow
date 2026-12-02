@@ -61,6 +61,7 @@ public sealed class TaskScopeInterventionHook : IQueryRuntimeInterventionHook
 
     private readonly bool _enforceCapabilities;
     private readonly bool _requireScopeForWrites;
+    private readonly string? _workspaceRoot;
 
     /// <param name="enforceCapabilities">Deny tools without a trusted capability declaration.</param>
     /// <param name="requireScopeForWrites">
@@ -68,12 +69,14 @@ public sealed class TaskScopeInterventionHook : IQueryRuntimeInterventionHook
     /// be determined, or when the path shape is unsafe. Execution tools (exec_cmd/run_command/exec_code) are exempt
     /// because they run in the isolation backend whose export gate enforces the scope.
     /// </param>
-    public TaskScopeInterventionHook(TaskFileScopeDescriptor scope, ILogger logger, bool enforceCapabilities = true, bool requireScopeForWrites = true)
+    public TaskScopeInterventionHook(TaskFileScopeDescriptor scope, ILogger logger, bool enforceCapabilities = true,
+        bool requireScopeForWrites = true, string? workspaceRoot = null)
     {
         _enforceCapabilities = enforceCapabilities;
         _requireScopeForWrites = requireScopeForWrites;
         _scope = scope ?? throw new ArgumentNullException(nameof(scope));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _workspaceRoot = workspaceRoot;
     }
 
     /// <summary>Number of tool calls blocked by this hook since construction.</summary>
@@ -162,7 +165,10 @@ public sealed class TaskScopeInterventionHook : IQueryRuntimeInterventionHook
 
         // 3. Extract target file paths from tool arguments. apply_patch-style tools
         // can carry the path only inside the patch body, so inspect those too.
-        var targetPaths = ExtractPathTargetsFromArguments(arguments).ToArray();
+        var explicitScope = _scope.ApprovedWriteScope;
+        var targetPaths = ExtractPathTargetsFromArguments(arguments)
+            .Select(target => explicitScope is null ? target with { Path = target.Path.TrimStart('/', '\\') } : target)
+            .ToArray();
         if (targetPaths.Length == 0)
         {
             if (_requireScopeForWrites)
@@ -190,13 +196,15 @@ public sealed class TaskScopeInterventionHook : IQueryRuntimeInterventionHook
         var defaultIsNewFile = toolName is "write_file" or "create_directory";
         foreach (var target in targetPaths)
         {
-            var normalized = TaskFileScopeGuard.NormalizePathLike(target.Path);
+            var normalized = explicitScope is not null ? target.Path.Replace('\\', '/') : TaskFileScopeGuard.NormalizePathLike(target.Path);
             if (string.IsNullOrWhiteSpace(normalized))
             {
                 continue;
             }
 
-            if (TaskFileScopeGuard.IsPathInScope(normalized, _scope, target.IsNewFile || defaultIsNewFile))
+            if (TaskFileScopeGuard.IsPathInScope(normalized, _scope, target.IsNewFile || defaultIsNewFile) &&
+                (explicitScope is null || (_workspaceRoot is not null &&
+                    CodexFlow.Core.Planning.Artifacts.PlanTaskWriteScope.HasCanonicalDiskPath(_workspaceRoot, normalized))))
             {
                 continue;
             }
@@ -213,7 +221,7 @@ public sealed class TaskScopeInterventionHook : IQueryRuntimeInterventionHook
             var feedbackMessage = new ChatMessage(
                 ChatRole.User,
                 $"Task scope violation: file `{normalized}` is not in the allowed scope for this task.\n\n" +
-                $"Allowed files: {string.Join(", ", _scope.AllowedFiles.Take(12))}" +
+                $"Allowed files: {string.Join(", ", (explicitScope?.AllowedFiles ?? _scope.AllowedFiles.AsEnumerable()).Take(12))}" +
                 (_scope.AllowedFiles.Count > 12 ? " ..." : "") + "\n" +
                 (_scope.AllowedFileNames.Count > 0
                     ? $"Allowed named source files: {string.Join(", ", _scope.AllowedFileNames.Take(12))}" +
@@ -222,7 +230,10 @@ public sealed class TaskScopeInterventionHook : IQueryRuntimeInterventionHook
                 (_scope.AllowedDirectories.Count > 0
                     ? $"Allowed directories for new files: {string.Join(", ", _scope.AllowedDirectories.Take(8))}\n"
                     : "") +
-                (_scope.DisallowedDirectories.Count > 0
+                (explicitScope is not null
+                    ? $"Approved directories: {string.Join(", ", explicitScope.AllowedDirectories.Take(8))}\n" +
+                      $"Excluded paths: {string.Join(", ", explicitScope.DisallowedDirectories.Take(8))}\n"
+                    : _scope.DisallowedDirectories.Count > 0
                     ? $"Disallowed directories: {string.Join(", ", _scope.DisallowedDirectories.Take(8))}\n"
                     : "") +
                 "\nPlease stay within the defined scope. If you genuinely need to modify a file outside scope, " +
@@ -252,7 +263,7 @@ public sealed class TaskScopeInterventionHook : IQueryRuntimeInterventionHook
             if (arguments.TryGetValue(key, out var value) &&
                 TryConvertPathValue(value, out var pathStr))
             {
-                yield return new PathTarget(pathStr.TrimStart('/', '\\'), IsNewFile: false);
+                yield return new PathTarget(pathStr, IsNewFile: false);
             }
         }
 
@@ -279,7 +290,7 @@ public sealed class TaskScopeInterventionHook : IQueryRuntimeInterventionHook
                     if (requestDict.TryGetValue(key, out var nestedValue) &&
                         TryConvertPathValue(nestedValue, out var nestedPath))
                     {
-                        yield return new PathTarget(nestedPath.TrimStart('/', '\\'), IsNewFile: false);
+                        yield return new PathTarget(nestedPath, IsNewFile: false);
                     }
                 }
 
@@ -310,7 +321,7 @@ public sealed class TaskScopeInterventionHook : IQueryRuntimeInterventionHook
                             var extracted = token.ToString();
                             if (!string.IsNullOrWhiteSpace(extracted))
                             {
-                                requestTargets.Add(new PathTarget(extracted.TrimStart('/', '\\'), IsNewFile: false));
+                                requestTargets.Add(new PathTarget(extracted, IsNewFile: false));
                             }
                         }
                     }
@@ -431,7 +442,7 @@ public sealed class TaskScopeInterventionHook : IQueryRuntimeInterventionHook
             }
 
             var op = match.Groups["op"].Value;
-            yield return new PathTarget(path.TrimStart('/', '\\'), IsNewFile: string.Equals(op, "Add", StringComparison.OrdinalIgnoreCase));
+            yield return new PathTarget(path, IsNewFile: string.Equals(op, "Add", StringComparison.OrdinalIgnoreCase));
         }
     }
 

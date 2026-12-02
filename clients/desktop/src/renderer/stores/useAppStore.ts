@@ -220,6 +220,21 @@ function refreshTurnMetadataAfterFinish(get: () => AppState, includeJobs: boolea
   }
 }
 
+function refreshSessionPlan(get: () => AppState): void {
+  const { connection, activeSessionId, sessionGeneration, connectionGeneration } = get();
+  if (!connection?.baseUrl || !connection.accessToken || !activeSessionId) return;
+
+  void apiClient.getPlan({ baseUrl: connection.baseUrl, accessToken: connection.accessToken }, activeSessionId)
+    .then((plan) => {
+      const current = get();
+      if (current.activeSessionId !== activeSessionId || current.sessionGeneration !== sessionGeneration ||
+          current.connectionGeneration !== connectionGeneration) return;
+      if (current.currentPlan && Date.parse(current.currentPlan.updatedAtUtc) > Date.parse(plan.updatedAtUtc)) return;
+      current.setPlan(plan);
+    })
+    .catch(() => undefined);
+}
+
 function shouldAcceptBrowserState(
   current: BrowserSessionStateDto | null,
   incoming: BrowserSessionStateDto,
@@ -824,19 +839,7 @@ function reduceSseEvent(
         'notify.planApprovalTitle',
         translate(prefs.language, 'notify.planApprovalBody'),
       );
-      const conn = get().connection;
-      const sid = get().activeSessionId;
-      const targetGen = get().sessionGeneration;
-      if (conn?.baseUrl && conn.accessToken && sid) {
-        void apiClient
-          .getPlan({ baseUrl: conn.baseUrl, accessToken: conn.accessToken }, sid)
-          .then((plan) => {
-            if (get().activeSessionId === sid && get().sessionGeneration === targetGen) {
-              set({ currentPlan: plan });
-            }
-          })
-          .catch(() => undefined);
-      }
+      refreshSessionPlan(get);
       return;
     }
 
@@ -1016,6 +1019,12 @@ function reduceSseEvent(
         );
       }
       refreshTurnMetadataAfterFinish(get, true);
+      if (prevState.activeWorkMode === 'Development' &&
+          (!prevState.currentPlan || prevState.currentPlan.status === 'ReadyForApproval' ||
+           prevState.currentPlan.status === 'Approved' || prevState.toolCalls.some(tool =>
+            tool.name === 'create_session_plan' || tool.name === 'write_plan_file'))) {
+        refreshSessionPlan(get);
+      }
       return;
     }
 

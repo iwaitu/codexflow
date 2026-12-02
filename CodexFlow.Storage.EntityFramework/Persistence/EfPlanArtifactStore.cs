@@ -78,4 +78,20 @@ public sealed class EfPlanArtifactRepository(IJobDbContext dbContext) : IPlanArt
 
         await dbContext.SaveChangesAsync(ct).ConfigureAwait(false);
     }
+
+    public async Task<bool> TrySaveCurrentAsync(PlanArtifactEntity artifact, DateTime expectedUpdatedAtUtc, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(artifact);
+        var updated = await dbContext.PlanArtifacts
+            .Where(row => row.Id == artifact.Id && row.IsCurrent && row.UpdatedAtUtc == expectedUpdatedAtUtc)
+            .ExecuteUpdateAsync(update => update
+                .SetProperty(row => row.Status, artifact.Status)
+                .SetProperty(row => row.TasksJson, artifact.TasksJson)
+                .SetProperty(row => row.PreviewProjectedMarkdownHash, artifact.PreviewProjectedMarkdownHash)
+                .SetProperty(row => row.ApprovalJson, artifact.ApprovalJson)
+                .SetProperty(row => row.ProjectionJson, artifact.ProjectionJson)
+                .SetProperty(row => row.UpdatedAtUtc, artifact.UpdatedAtUtc), ct)
+            .ConfigureAwait(false);
+        return updated == 1;
+    }
 }

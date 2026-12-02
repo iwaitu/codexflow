@@ -7,7 +7,7 @@ import { ChatView } from './components/ChatView';
 import { CommandPaletteModal, type CommandPaletteItem } from './components/CommandPaletteModal';
 import { Composer, type WorkspaceAttachmentRequest } from './components/Composer';
 import { ConversationOverview } from './components/ConversationOverview';
-import { PlanApprovalCard } from './components/PlanApprovalCard';
+import { PlanApprovalCard, planApprovalIdentity } from './components/PlanApprovalCard';
 import { SettingsModal, type SettingsTabKind } from './components/SettingsModal';
 import { Sidebar } from './components/Sidebar';
 import { StatusBar } from './components/StatusBar';
@@ -478,6 +478,11 @@ export const App: React.FC = () => {
   const browserRunning = browserState?.status === 'running';
   const computerActive = Boolean(computerState?.active && !computerState.emergencyStopped);
   const executionPlan = activeSessionId && activeWorkMode !== 'Daily' ? currentPlan : null;
+  const [approvalPromptTarget, setApprovalPromptTarget] = useState<HTMLDivElement | null>(null);
+  const [dismissedPlanPrompts, setDismissedPlanPrompts] = useState(() => new Set<string>());
+  const approvalPromptKey = executionPlan?.status === 'ReadyForApproval'
+    ? JSON.stringify([instanceKey, activeSessionId, planApprovalIdentity(executionPlan)])
+    : null;
   const showOverview = !isInspectorOpen;
   const hasConversationSidebar = showOverview || Boolean(executionPlan);
   const executionScope = JSON.stringify([activeSessionId, activeConversationId]);
@@ -1556,6 +1561,7 @@ export const App: React.FC = () => {
                     onCloseSearch={() => setChatSearchOpen(false)}
                   />
 
+                  <div ref={setApprovalPromptTarget} className="chat-gutter shrink-0 empty:hidden" />
                   <Composer
                     disabled={!auth || !activeSessionId}
                     disabledReason={
@@ -1607,6 +1613,11 @@ export const App: React.FC = () => {
                         jobs={jobs}
                         executionBackend={executionBackend}
                         controlPlaneAvailable={controlPlaneAvailable}
+                        approvalPromptTarget={approvalPromptKey && !dismissedPlanPrompts.has(approvalPromptKey) && !isTurnRunning
+                          ? approvalPromptTarget : null}
+                        onDismissApprovalPrompt={approvalPromptKey
+                          ? () => setDismissedPlanPrompts(previous => new Set(previous).add(approvalPromptKey))
+                          : undefined}
                         onSubmitted={() =>
                           void reconcileSession('plan_action', {
                             onCursorSynced: (eid, epoch) => sseRef.current?.updateCursor(eid, epoch),

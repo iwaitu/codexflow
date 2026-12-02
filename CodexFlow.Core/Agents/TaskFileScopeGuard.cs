@@ -5,6 +5,8 @@
 using System.Text.RegularExpressions;
 using CodexFlow.Core.Abstractions;
 using CodexFlow.Core.Models;
+using CodexFlow.Core.Execution;
+using CodexFlow.Core.Planning.Artifacts;
 
 namespace CodexFlow.Core.Agents;
 
@@ -24,7 +26,8 @@ public sealed class TaskFileScopeDescriptor
     public HashSet<string> DisallowedDirectories { get; } = new(StringComparer.OrdinalIgnoreCase);
     public bool AllowProjectFileEdits { get; set; }
     public bool AllowDiRegistrationFiles { get; set; }
-    public bool HasConstraints => AllowedFiles.Count > 0;
+    public ExportScope? ApprovedWriteScope { get; init; }
+    public bool HasConstraints => ApprovedWriteScope is not null || AllowedFiles.Count > 0;
 }
 
 public static class TaskFileScopeGuard
@@ -51,9 +54,15 @@ public static class TaskFileScopeGuard
 
     /// <param name="workspaceRoot">The project root on the host. Planners sometimes write a declared output as an absolute host path
     /// ("D:\work\app\package-lock.json", seen live); under this root it is the same file as its relative path, anywhere else it grants nothing.</param>
-    public static TaskFileScopeDescriptor BuildTaskFileScope(CodexTask task, string? workspaceRoot = null)
+    public static TaskFileScopeDescriptor BuildTaskFileScope(CodexTask task, string? workspaceRoot = null, bool useApprovedWriteScope = false)
     {
         ArgumentNullException.ThrowIfNull(task);
+
+        if (useApprovedWriteScope)
+        {
+            PlanTaskWriteScope.TryResolve(task, out var approvedWriteScope);
+            return new TaskFileScopeDescriptor { ApprovedWriteScope = approvedWriteScope };
+        }
 
         var scope = new TaskFileScopeDescriptor();
         var text = string.Join("\n", new[]
@@ -255,8 +264,8 @@ public static class TaskFileScopeGuard
         var violations = new List<string>();
         foreach (var change in changes)
         {
-            var normalized = NormalizePathLike(change.FilePath);
-            if (string.IsNullOrWhiteSpace(normalized))
+            var normalized = scope.ApprovedWriteScope is not null ? change.FilePath : NormalizePathLike(change.FilePath);
+            if (scope.ApprovedWriteScope is null && string.IsNullOrWhiteSpace(normalized))
             {
                 continue;
             }
@@ -770,6 +779,11 @@ public static class TaskFileScopeGuard
     /// <returns>true if the path is in scope; false if it is out of scope</returns>
     public static bool IsPathInScope(string normalizedPath, TaskFileScopeDescriptor scope, bool isNewFile = false)
     {
+        if (scope?.ApprovedWriteScope is { } approvedScope)
+        {
+            return approvedScope.Allows(normalizedPath);
+        }
+
         if (string.IsNullOrWhiteSpace(normalizedPath) || scope == null)
         {
             return true; // Conservative: allow if path or scope is invalid

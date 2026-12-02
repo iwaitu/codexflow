@@ -23,10 +23,11 @@ public sealed record PlanApprovalIdentity(
     string SessionId,
     string PlanArtifactId,
     string PlanVersion,
-    string PlanHash)
+    string PlanHash,
+    string? WriteScopeHash = null)
 {
     /// <summary>Plan identity without the approver (who may legitimately differ for display only).</summary>
-    public string PlanKey => $"{SessionId}|{PlanArtifactId}|{PlanVersion}|{PlanHash}";
+    public string PlanKey => $"{SessionId}|{PlanArtifactId}|{PlanVersion}|{PlanHash}|{WriteScopeHash}";
 
     public bool SamePlanAs(PlanApprovalIdentity? other)
         => other != null && string.Equals(PlanKey, other.PlanKey, StringComparison.Ordinal);
@@ -175,7 +176,8 @@ public sealed record GatewayPlanSnapshot(
     string? ArtifactApprovedHash,
     bool FromArtifact,
     string? ArtifactApprovedVersion = null,
-    string? HostRefusal = null);
+    string? HostRefusal = null,
+    string? ArtifactApprovedWriteScopeHash = null);
 
 public static class GatewayPlanIdentityResolver
 {
@@ -212,19 +214,23 @@ public static class GatewayPlanIdentityResolver
                 return null;
             }
 
+            var validScope = PlanTaskWriteScope.TryComputeDigest(artifact.Tasks, out var scopeDigest);
             return new GatewayPlanSnapshot(
                 new PlanApprovalIdentity(
                     userId,
                     sessionId,
                     artifact.Id,
                     artifact.Version,
-                    PlanArtifactSupport.ComputeMarkdownHash(artifact.Markdown)),
+                    PlanArtifactSupport.ComputeMarkdownHash(artifact.Markdown),
+                    scopeDigest),
                 artifact.Status,
                 artifact.Approval?.ApprovedByUserId,
                 artifact.Approval?.ApprovedMarkdownHash,
                 FromArtifact: true,
                 ArtifactApprovedVersion: artifact.Approval?.ApprovedPlanVersion,
-                HostRefusal: PlanHostRefusal.Refuses(artifact, out var refusal) ? refusal : null);
+                HostRefusal: !validScope ? "任务文件授权范围无效，请重新生成计划。" :
+                    PlanHostRefusal.Refuses(artifact, out var refusal) ? refusal : null,
+                ArtifactApprovedWriteScopeHash: artifact.Approval?.ApprovedWriteScopeHash);
         }
 
         if (session == null || session.Plan.Count == 0)
@@ -356,6 +362,12 @@ public sealed class GatewayApprovalGate
                 "approval_plan_mismatch",
                 "请求批准的计划与当前会话计划不一致，拒绝批准。请对当前计划重新明确批准。",
                 identity);
+        }
+
+        if (identity.WriteScopeHash != decision.Structured?.WriteScopeHash)
+        {
+            return GatewayGateResult.Deny("approval_plan_changed",
+                "请在最新计划卡中查看任务文件授权并批准。", identity);
         }
 
         if (decision.Structured is { } structured)
@@ -567,6 +579,8 @@ public sealed class GatewayApprovalGate
     /// </summary>
     private static bool DurableApprovalMatchesPlan(GatewayPlanSnapshot snapshot)
         => string.Equals(snapshot.ArtifactApprovedHash, snapshot.Identity.PlanHash, StringComparison.OrdinalIgnoreCase) &&
+           snapshot.HostRefusal is null &&
+           snapshot.ArtifactApprovedWriteScopeHash == snapshot.Identity.WriteScopeHash &&
            (string.IsNullOrEmpty(snapshot.ArtifactApprovedVersion) ||
             string.Equals(snapshot.ArtifactApprovedVersion, snapshot.Identity.PlanVersion, StringComparison.Ordinal));
 }

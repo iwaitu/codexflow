@@ -98,7 +98,11 @@ public sealed record PlanTaskItemDto(
     string TaskType,
     string Status,
     IReadOnlyList<string> Dependencies,
-    string? ResultNotes);
+    string? ResultNotes,
+    IReadOnlyList<string>? Outputs = null,
+    IReadOnlyList<string>? WriteScope = null,
+    IReadOnlyList<string>? ForbiddenPaths = null,
+    IReadOnlyList<string>? SharedWriteTasks = null);
 
 public sealed record SessionPlanDto(
     string PlanArtifactId,
@@ -109,7 +113,8 @@ public sealed record SessionPlanDto(
     string Markdown,
     IReadOnlyList<PlanTaskItemDto> Tasks,
     string? HostRefusal,
-    DateTime UpdatedAtUtc);
+    DateTime UpdatedAtUtc,
+    string? WriteScopeHash = null);
 
 public sealed record WorkspaceFileEntryDto(
     string Name,
@@ -936,6 +941,7 @@ public sealed class GatewaySessionWorkspaceController(
 
         if (artifact is not null && string.Equals(artifact.SessionId, dbSession.Id, StringComparison.Ordinal))
         {
+            var validScope = PlanTaskWriteScope.TryComputeDigest(artifact.Tasks, out var scopeHash);
             var tasks = artifact.Tasks
                 .Select(t => new PlanTaskItemDto(
                     t.Id,
@@ -944,10 +950,15 @@ public sealed class GatewaySessionWorkspaceController(
                     t.TaskType.ToString(),
                     t.Status.ToString(),
                     t.Dependencies,
-                    t.ResultNotes))
+                    t.ResultNotes,
+                    t.Outputs,
+                    PlanTaskWriteScope.TryNormalize(t.WriteScope ?? [], out var writeScope) ? writeScope : null,
+                    PlanTaskWriteScope.TryNormalize(t.ForbiddenPaths ?? [], out var forbidden) ? forbidden : null,
+                    PlanTaskWriteScope.FindOverlappingTasks(t, artifact.Tasks)))
                 .ToArray();
 
-            var refusal = PlanHostRefusal.Refuses(artifact, out var refusalText) ? refusalText : null;
+            var refusal = !validScope ? "任务文件授权范围无效，请重新生成计划。" :
+                PlanHostRefusal.Refuses(artifact, out var refusalText) ? refusalText : null;
             return new SessionPlanDto(
                 artifact.Id,
                 artifact.Version,
@@ -957,7 +968,8 @@ public sealed class GatewaySessionWorkspaceController(
                 artifact.Markdown,
                 tasks,
                 refusal,
-                artifact.UpdatedAtUtc);
+                artifact.UpdatedAtUtc,
+                scopeHash);
         }
 
         if (sessionManager is not null)

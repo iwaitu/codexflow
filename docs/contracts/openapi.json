@@ -9621,6 +9621,12 @@
       "GatewayStructuredActionRequest": {
         "type": "object",
         "properties": {
+          "writeScopeHash": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "action": {
             "type": "string"
           },
@@ -10322,6 +10328,42 @@
         ],
         "type": "object",
         "properties": {
+          "outputs": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "writeScope": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "forbiddenPaths": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "sharedWriteTasks": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
           "id": {
             "type": "string"
           },
@@ -10937,6 +10979,12 @@
         ],
         "type": "object",
         "properties": {
+          "writeScopeHash": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "planArtifactId": {
             "type": "string"
           },
