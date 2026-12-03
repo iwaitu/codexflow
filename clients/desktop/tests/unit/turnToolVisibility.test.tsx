@@ -269,12 +269,18 @@ describe('turn tool visibility lifecycle', () => {
       { ...createSampleToolCalls()[0]!, key: 'asked', name: 'computer_screen_info', status: 'called' },
       { ...createSampleToolCalls()[0]!, key: 'failed', name: 'computer_screenshot', status: 'failed', outputStderr: 'capture failed' },
     ];
-    const baseProps = { ...createChatProps(), toolCalls };
+    const baseProps = { ...createChatProps(), toolCalls, streamingContent: '正文保持原位' };
 
     const { rerender } = render(<ChatView {...baseProps} isTurnRunning={true} />);
     expect(screen.queryByText('ivilson_read')).not.toBeInTheDocument();
     expect(screen.queryByText('run_shell')).not.toBeInTheDocument();
-    expect(screen.getByText('computer_act')).toBeVisible();
+    const dock = screen.getByTestId('turn-tool-dock');
+    const reply = screen.getByText('正文保持原位');
+    const transcript = reply.closest('.conversation-scroll') as HTMLElement;
+    expect(transcript.contains(dock)).toBe(false);
+    expect(reply.compareDocumentPosition(dock) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(dock).getByText('computer_act')).toBeVisible();
+    const scrollWrite = vi.spyOn(transcript, 'scrollTop', 'set');
     expect(screen.getByText('computer_screen_info')).toBeVisible();
     expect(screen.queryByText('computer_screenshot')).not.toBeInTheDocument();
     expect(screen.queryByText('capture failed')).not.toBeInTheDocument();
@@ -286,6 +292,11 @@ describe('turn tool visibility lifecycle', () => {
     expect(screen.queryByText('computer_screen_info')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /工具历史/ })).not.toBeInTheDocument();
 
+    rerender(<ChatView {...baseProps} toolCalls={[...finished, { ...toolCalls[2]!, key: 'next', name: 'next_tool' }]} isTurnRunning />);
+    expect(within(dock).getByText('next_tool')).toBeVisible();
+    expect(screen.getByText('正文保持原位')).toBe(reply);
+    expect(scrollWrite).not.toHaveBeenCalled();
+    scrollWrite.mockRestore();
     rerender(<ChatView {...baseProps} isTurnRunning={false} />);
     expect(screen.queryByText('ivilson_read')).not.toBeInTheDocument();
     expect(screen.queryByText('computer_act')).not.toBeInTheDocument();

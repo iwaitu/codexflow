@@ -412,6 +412,23 @@ process.stdin.on('end', () => {
 
         sendJson(202, { messageId: 'msg-1', sessionId: 'sess-mock-1' });
 
+        if (process.env.MOCK_TOOL_SEQUENCE === '1') {
+          const reply = Array.from({ length: 36 }, (_, i) => `核对项目 ${i + 1}。`).join('\n\n') + '\n\n正文位置观察点';
+          const delay = Number(process.env.MOCK_TOOL_DELAY_MS || 750);
+          broadcastSse('content', { type: 'content', content: reply });
+          ['read_builtin_skill', 'list_authorized_directory', 'tool_search'].forEach((name, i) => {
+            const callId = `layout-${i}`;
+            setTimeout(() => broadcastSse('tool_started', { name, callId }), (i * 2 + 1) * delay);
+            setTimeout(() => broadcastSse('task_status', { type: 'tool_result', name, callId, success: true }), (i * 2 + 2) * delay);
+          });
+          setTimeout(() => {
+            state.messages.push({ id: 'tool-sequence-answer', role: 'assistant', content: reply });
+            persistState();
+            broadcastSse('done', { type: 'done', messageId: 'tool-sequence-answer', source: 'UserChat' });
+          }, 7 * delay);
+          return;
+        }
+
         setTimeout(() => {
           if (!userText.includes('dotnet')) {
             const reply = `收到重启后请求: ${userText}`;

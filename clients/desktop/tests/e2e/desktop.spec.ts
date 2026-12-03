@@ -15,6 +15,40 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
+test('consecutive tool calls keep the visible reply anchored', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'codexflow-tool-dock-'));
+  const app = await electron.launch({
+    args: [resolve(currentDir, '../../out/main/index.js'), `--user-data-dir=${join(root, 'profile')}`],
+    env: {
+      ...process.env,
+      CODEXFLOW_BACKEND_BIN: resolve(currentDir, 'mock-backend.mjs'),
+      CODEXFLOW_DATA_DIR: join(root, 'host-data'),
+      MOCK_TOOL_SEQUENCE: '1',
+      MOCK_TOOL_DELAY_MS: '1300',
+    },
+  });
+  try {
+    const page = await app.firstWindow();
+    const input = page.locator('textarea').first();
+    await input.fill('核对三个项目');
+    await input.press('Enter');
+    const marker = page.getByText('正文位置观察点', { exact: true });
+    const dock = page.getByTestId('turn-tool-dock');
+    await expect(marker).toBeInViewport();
+    const top = (await marker.boundingBox())!.y;
+    for (const name of ['read_builtin_skill', 'list_authorized_directory', 'tool_search']) {
+      const tool = dock.getByRole('button', { name: new RegExp(name) });
+      await expect(tool).toBeVisible();
+      expect(Math.abs((await marker.boundingBox())!.y - top)).toBeLessThanOrEqual(1);
+      await expect(tool).toHaveCount(0);
+      expect(Math.abs((await marker.boundingBox())!.y - top)).toBeLessThanOrEqual(1);
+    }
+  } finally {
+    await app.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
 test('The execution plan stays below the overview and remains accessible in a narrow window', async () => {
   const tempRoot = mkdtempSync(join(tmpdir(), 'codexflow-e2e-layout-'));
   const mainEntry = resolve(currentDir, '../../out/main/index.js');

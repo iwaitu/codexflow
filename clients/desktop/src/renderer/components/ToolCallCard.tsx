@@ -7,13 +7,14 @@ interface ToolCallCardProps {
 }
 
 export const ToolCallCard: React.FC<ToolCallCardProps> = ({ tool }) => {
-  const [expanded, setExpanded] = useState(tool.status === 'running');
+  const [expanded, setExpanded] = useState(false);
   if (tool.status !== 'called' && tool.status !== 'running') return null;
 
   return (
     <div className="rounded-lg border border-slate-800 bg-slate-900/70 text-xs">
       <button
         type="button"
+        aria-expanded={expanded}
         onClick={() => setExpanded((v) => !v)}
         className="flex w-full items-center justify-between px-3 py-2 text-left hover:bg-slate-800/50"
       >
