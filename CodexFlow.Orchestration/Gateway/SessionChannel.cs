@@ -666,18 +666,9 @@ public sealed class SessionChannel : IAsyncDisposable
         {
             _hasTurnTelemetry = true;
             var targetList = _activeTurnCts is not null ? _activeToolOutputs : _lastCompletedToolOutputs;
-            if (targetList.Count < MaxActiveToolOutputs)
-            {
-                var snapshot = ExtractToolOutputSnapshot(sseEvent.Payload, out var contentTruncated);
-                if (contentTruncated)
-                {
-                    if (_activeTurnCts is not null) _toolOutputsTruncated = true;
-                    else _lastCompletedToolOutputsTruncated = true;
-                }
-
-                targetList.Add(snapshot);
-            }
-            else
+            var snapshot = ExtractToolOutputSnapshot(sseEvent.Payload, out var contentTruncated);
+            var retained = GatewayToolHistoryEnvelope.RecordOutput(targetList, snapshot, MaxActiveToolOutputs);
+            if (!retained || contentTruncated)
             {
                 if (_activeTurnCts is not null) _toolOutputsTruncated = true;
                 else _lastCompletedToolOutputsTruncated = true;

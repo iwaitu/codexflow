@@ -1,8 +1,10 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { ChatView } from '@renderer/components/ChatView';
 import { JobsPanel } from '@renderer/components/JobsPanel';
+import { MessageItem } from '@renderer/components/MessageItem';
+import type { SwarmProgress } from '@renderer/lib/swarmProgress';
 import type { UiToolCall } from '@renderer/lib/sessionRecovery';
 import { useAppStore } from '@renderer/stores/useAppStore';
 import { usePreferencesStore } from '@renderer/stores/usePreferencesStore';
@@ -122,6 +124,51 @@ describe('turn tool visibility lifecycle', () => {
     expect(answer).not.toHaveProperty('toolHistory');
   });
 
+  it('renders real subtask transitions instead of a generic log and keeps completed progress during synthesis', () => {
+    const progress: SwarmProgress = {
+      batchId: 'swarm:0123456789abcdef0123456789abcdef',
+      seq: 2,
+      items: [{ label: '时间核对', state: 'completed' }, { label: '物资核对', state: 'running' }],
+    };
+    const call: UiToolCall = {
+      ...createSampleToolCalls()[0]!, name: 'swarm_delegate', status: 'running', swarmProgress: progress,
+    };
+    const props = { ...createChatProps(), isTurnRunning: true, streamingThinking: ' [thoughtSignature] ' };
+    const { rerender } = render(<ChatView {...props} toolCalls={[call]} />);
+    expect(screen.getByRole('button', { name: /子代理任务.*已完成 1\/2/ })).toHaveAttribute('aria-expanded', 'true');
+    expect(within(screen.getByText('物资核对').closest('li')!).getByText('进行中')).toBeVisible();
+    expect(screen.queryByText('swarm_delegate')).not.toBeInTheDocument();
+    expect(screen.queryByText('思考过程')).not.toBeInTheDocument();
+
+    const done: SwarmProgress = { ...progress, seq: 3, items: progress.items.map(item => ({ ...item, state: 'completed' })) };
+    rerender(<ChatView {...props} toolCalls={[{ ...call, status: 'completed', swarmProgress: done }]} />);
+    expect(screen.getByRole('button', { name: /子代理任务.*已完成 2\/2/ })).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('keeps the reply ahead of its saved card, exposes failures and preserves genuine thinking', () => {
+    const message = {
+      id: 'answer', role: 'assistant' as const, content: '建议提前签到并补齐座椅。',
+      thinkingContent: '[thoughtSignature]',
+      swarmProgress: {
+        batchId: 'swarm:0123456789abcdef0123456789abcdef', seq: 4,
+        items: [{ label: '', state: 'failed' as const }, { label: '物资', state: 'cancelled' as const }],
+      },
+    };
+    const { rerender } = render(<MessageItem message={message} />);
+    const toggle = screen.getByRole('button', { name: /子代理任务.*已完成 0\/2.*失败 1.*已取消 1/ });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    const reply = screen.getByText(message.content);
+    expect(reply.compareDocumentPosition(toggle) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.click(toggle);
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(within(screen.getByText('子任务 1').closest('li')!).getByText('失败')).toBeVisible();
+    expect(within(screen.getByText('物资').closest('li')!).getByText('已取消')).toBeVisible();
+    expect(screen.queryByText('思考过程')).not.toBeInTheDocument();
+    rerender(<MessageItem message={{ ...message, thinkingContent: '保留原文 [thoughtSignature]' }} />);
+    fireEvent.click(screen.getByRole('button', { name: '思考过程' }));
+    expect(screen.getByText('保留原文 [thoughtSignature]')).toBeVisible();
+  });
+
   it('keeps the turn error notice without creating a tool history message', () => {
     const store = useAppStore.getState();
 
@@ -222,12 +269,18 @@ describe('turn tool visibility lifecycle', () => {
       { ...createSampleToolCalls()[0]!, key: 'asked', name: 'computer_screen_info', status: 'called' },
       { ...createSampleToolCalls()[0]!, key: 'failed', name: 'computer_screenshot', status: 'failed', outputStderr: 'capture failed' },
     ];
-    const baseProps = { ...createChatProps(), toolCalls };
+    const baseProps = { ...createChatProps(), toolCalls, streamingContent: '正文保持原位' };
 
     const { rerender } = render(<ChatView {...baseProps} isTurnRunning={true} />);
     expect(screen.queryByText('ivilson_read')).not.toBeInTheDocument();
     expect(screen.queryByText('run_shell')).not.toBeInTheDocument();
-    expect(screen.getByText('computer_act')).toBeVisible();
+    const dock = screen.getByTestId('turn-tool-dock');
+    const reply = screen.getByText('正文保持原位');
+    const transcript = reply.closest('.conversation-scroll') as HTMLElement;
+    expect(transcript.contains(dock)).toBe(false);
+    expect(reply.compareDocumentPosition(dock) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(dock).getByText('computer_act')).toBeVisible();
+    const scrollWrite = vi.spyOn(transcript, 'scrollTop', 'set');
     expect(screen.getByText('computer_screen_info')).toBeVisible();
     expect(screen.queryByText('computer_screenshot')).not.toBeInTheDocument();
     expect(screen.queryByText('capture failed')).not.toBeInTheDocument();
@@ -239,6 +292,11 @@ describe('turn tool visibility lifecycle', () => {
     expect(screen.queryByText('computer_screen_info')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /工具历史/ })).not.toBeInTheDocument();
 
+    rerender(<ChatView {...baseProps} toolCalls={[...finished, { ...toolCalls[2]!, key: 'next', name: 'next_tool' }]} isTurnRunning />);
+    expect(within(dock).getByText('next_tool')).toBeVisible();
+    expect(screen.getByText('正文保持原位')).toBe(reply);
+    expect(scrollWrite).not.toHaveBeenCalled();
+    scrollWrite.mockRestore();
     rerender(<ChatView {...baseProps} isTurnRunning={false} />);
     expect(screen.queryByText('ivilson_read')).not.toBeInTheDocument();
     expect(screen.queryByText('computer_act')).not.toBeInTheDocument();

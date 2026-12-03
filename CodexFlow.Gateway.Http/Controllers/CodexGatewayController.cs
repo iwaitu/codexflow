@@ -719,16 +719,19 @@ public class CodexGatewayController : GatewayEndpointHandler
                 });
             }
 
-            if (!string.IsNullOrEmpty(m.AiContent) || !string.IsNullOrEmpty(m.ThinkingContent))
+            var swarmHistory = GatewaySessionWorkspaceController.ReadSwarmHistory(m.ToolCallResult);
+            if (!string.IsNullOrEmpty(m.AiContent) || !string.IsNullOrEmpty(m.ThinkingContent) || swarmHistory is not null)
             {
                 var (cleanContent, normalizedThinking) = NormalizeAssistantContentForHistory(m.AiContent, m.ThinkingContent);
-                result.Add((JsonNode)new JsonObject
+                var assistant = new JsonObject
                 {
                     ["id"] = m.Id + "_a",
                     ["role"] = "assistant",
                     ["content"] = cleanContent,
                     ["thinkingContent"] = normalizedThinking
-                });
+                };
+                if (swarmHistory is not null) assistant["toolCallResult"] = swarmHistory;
+                result.Add(assistant);
             }
         }
 

@@ -17,6 +17,7 @@ using CodexFlow.Core.Models;
 using CodexFlow.Core.Planning.Artifacts;
 using CodexFlow.Domain.Chat;
 using CodexFlow.Gateway;
+using CodexFlow.Orchestration.Persistence;
 using CodexFlow.Orchestration.Services;
 
 using CodexFlow.Gateway.Http;
@@ -845,6 +846,38 @@ public sealed class GatewaySessionWorkspaceController(
         return ([], rawTextTruncated, [], true);
     }
 
+    private static bool IsSwarmOutput(JsonObject output)
+        => GatewayToolHistoryEnvelope.IsSwarmBatch(
+            (string?)(output["Tool"] ?? output["tool"]),
+            (string?)(output["CommandTaskId"] ?? output["commandTaskId"]));
+
+    // The conversation picker needs only the card, not unrelated tools' transcripts.
+    internal static string? ReadSwarmHistory(string? stored)
+    {
+        if (stored is null || !stored.Contains("swarm_delegate", StringComparison.Ordinal)) return null;
+        try
+        {
+            if (JsonNode.Parse(stored) is not JsonObject history) return null;
+            if (history["outputs"] is JsonArray outputs &&
+                outputs.OfType<JsonObject>().LastOrDefault(IsSwarmOutput) is { } output)
+            {
+                return new JsonObject { ["outputs"] = new JsonArray(output.DeepClone()) }.ToJsonString();
+            }
+
+            if (history["results"] is JsonArray results && results.OfType<JsonObject>().FirstOrDefault(row =>
+                    (string?)(row["ToolName"] ?? row["toolName"]) == "swarm_delegate" && ResultSucceeded(row) &&
+                    (bool?)(row["Truncated"] ?? row["truncated"]) != true) is { } legacy)
+            {
+                return new JsonObject { ["results"] = new JsonArray(legacy.DeepClone()) }.ToJsonString();
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or FormatException)
+        {
+            // Older rows may contain unstructured or incomplete tool output.
+        }
+        return null;
+    }
+
     private static (string Text, bool Truncated) BoundSnapshotToolHistory(string? stored)
     {
         if (stored is null || stored.Length <= MaxSnapshotMessageContentChars)
@@ -859,6 +892,14 @@ public sealed class GatewaySessionWorkspaceController(
                 var outputs = envelope["outputs"] as JsonArray ?? [];
                 // Reserve room for the envelope and delimiters. Keep failures first when the budget runs out.
                 var remaining = MaxSnapshotMessageContentChars - 128;
+                // The progress snapshot is small and contains the only per-task status for this turn.
+                var swarm = outputs.OfType<JsonObject>().LastOrDefault(IsSwarmOutput);
+                var retainedOutputs = new JsonArray();
+                if (swarm is not null && swarm.ToJsonString().Length + 1 <= remaining)
+                {
+                    remaining -= swarm.ToJsonString().Length + 1;
+                    retainedOutputs.Add(swarm.DeepClone());
+                }
                 var retainedResults = new List<(int Index, JsonObject Result)>();
                 var resultsTruncated = envelope["resultsTruncated"]?.GetValue<bool>() == true;
                 foreach (var (node, index) in results.Select((node, index) => (node, index))
@@ -895,10 +936,9 @@ public sealed class GatewaySessionWorkspaceController(
                     retainedResults.Add((index, copy));
                 }
 
-                var retainedOutputs = new JsonArray();
                 foreach (var output in outputs)
                 {
-                    if (output is null) continue;
+                    if (output is null || ReferenceEquals(output, swarm)) continue;
                     var size = output.ToJsonString().Length + 1;
                     if (size > remaining) continue;
                     retainedOutputs.Add(output.DeepClone());

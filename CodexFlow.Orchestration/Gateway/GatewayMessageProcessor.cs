@@ -906,24 +906,15 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
                 }
                 else if (string.Equals(sseEvent.Type, GatewaySseEventType.ToolOutput, StringComparison.Ordinal))
                 {
-                    if (streamedToolOutputs.Count < 50)
-                    {
-                        var tool = GatewayPayloadFields.Text(sseEvent.Payload, "tool") ?? "unknown";
-                        var taskId = GatewayPayloadFields.Text(sseEvent.Payload, "commandTaskId") ?? string.Empty;
-                        var rawOut = GatewayPayloadFields.Text(sseEvent.Payload, "stdout");
-                        var rawErr = GatewayPayloadFields.Text(sseEvent.Payload, "stderr");
-                        var throttled = GatewayPayloadFields.Bool(sseEvent.Payload, "throttled");
-                        var suppressed = GatewayPayloadFields.Int(sseEvent.Payload, "suppressedLines");
-                        var (bOut, outTrunc) = ToolEventSanitizer.TruncateText(rawOut, 4096);
-                        var (bErr, errTrunc) = ToolEventSanitizer.TruncateText(rawErr, 4096);
-                        if (outTrunc || errTrunc) streamedToolOutputsTruncated = true;
-                        streamedToolOutputs.Add(new GatewayChannelToolOutputSnapshot(
-                            tool, taskId, string.IsNullOrEmpty(rawOut) ? null : bOut, string.IsNullOrEmpty(rawErr) ? null : bErr, throttled, suppressed));
-                    }
-                    else
-                    {
-                        streamedToolOutputsTruncated = true;
-                    }
+                    var tool = GatewayPayloadFields.Text(sseEvent.Payload, "tool") ?? "unknown";
+                    var taskId = GatewayPayloadFields.Text(sseEvent.Payload, "commandTaskId") ?? string.Empty;
+                    var (stdout, outTrunc) = ToolEventSanitizer.TruncateText(GatewayPayloadFields.Text(sseEvent.Payload, "stdout"), 4096);
+                    var (stderr, errTrunc) = ToolEventSanitizer.TruncateText(GatewayPayloadFields.Text(sseEvent.Payload, "stderr"), 4096);
+                    var snapshot = new GatewayChannelToolOutputSnapshot(
+                        tool, taskId, string.IsNullOrEmpty(stdout) ? null : stdout, string.IsNullOrEmpty(stderr) ? null : stderr,
+                        GatewayPayloadFields.Bool(sseEvent.Payload, "throttled"), GatewayPayloadFields.Int(sseEvent.Payload, "suppressedLines"));
+                    var retained = GatewayToolHistoryEnvelope.RecordOutput(streamedToolOutputs, snapshot, 50);
+                    streamedToolOutputsTruncated |= outTrunc || errTrunc || !retained;
                 }
                 else if (string.Equals(sseEvent.Type, GatewaySseEventType.TaskStatus, StringComparison.Ordinal))
                 {
@@ -990,7 +981,7 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
         else
         {
             // 4. 注册工具：让 AI 决定是否继续规划、启动 worker 或推进当前任务
-            var chatOptions = CreateGatewayChatOptions(message, session, emit);
+            var chatOptions = CreateGatewayChatOptions(message, session, TrackedEmitAsync);
 
             // 5. 工具调用循环流式对话
             try
@@ -2133,6 +2124,7 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
         {
             sb.AppendLine($$"""
                 - 用户要求用 Swarm 或子代理并行分析时，先调用 `{{ReadBuiltInSkillTool.ToolName}}({"name":"{{BuiltInSkills.SwarmSubAgent}}"})`，再用 `{{DailySwarm.ToolName}}` 委派独立分析任务。子代理产物是待核对的输入，主会话负责最终汇总。
+                - 为各项提供简短 labels。主会话回复首行直接给用户所需的结论或可用文案；用户只要一句时仅返回该句。分项进度由界面展示。部分失败时说明尚未完成的核对。
                 """);
         }
         // 将静态企业业务 Skill 指引置于最前部公共前缀（位于 Plan Mode / WorkspacePath / fullContext 之前），
@@ -3419,7 +3411,7 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
         if (CanExposeDailySwarm(message, policy))
         {
             tools.Add(new DailySwarmTool(
-                async (tasks, ct) =>
+                async (tasks, labels, ct) =>
                 {
                     if (!CanExposeDailySwarm(message, ResolveEffectivePolicy(message, session)))
                     {
@@ -3438,7 +3430,7 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
                         return "本轮已提交过一批子任务，请使用已返回的分析结果。";
                     }
 
-                    var replies = await new DailySwarm(_llmExecutor, _logger).DelegateAsync(tasks, ct);
+                    var replies = await new DailySwarm(_llmExecutor, _logger).DelegateAsync(tasks, labels, emit, ct);
                     foreach (var reply in replies)
                     {
                         await RecordUserTokenUsageAsync(message.UserId, (int?)reply.Usage?.InputTokenCount,

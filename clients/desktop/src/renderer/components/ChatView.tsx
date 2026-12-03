@@ -3,7 +3,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { AlertTriangle, ArrowDown, Bot, ChevronDown, ChevronUp, FolderPlus, Loader2, Plus, RefreshCw, Search, ShieldCheck, X } from 'lucide-react';
 import type { BrowserApprovalRequestDto, BusinessApprovalRequestDto, ComputerApprovalRequestDto } from '@shared/ipc';
 import type { PlanModeExitRequestState, SessionWorkMode } from '../lib/apiClient';
-import { applyCssHighlightsForSearch, clearCssHighlightsForSearch, findSessionSearchMatches } from '../lib/chatSearch';
+import { applyCssHighlightsForSearch, clearCssHighlightsForSearch, findSessionSearchMatches, visibleThinkingContent } from '../lib/chatSearch';
 import type { UiMessage, UiPendingApproval, UiToolCall } from '../lib/sessionRecovery';
 import { BrowserApprovalCard } from './BrowserApprovalCard';
 import { BusinessSkillApprovalCard } from './BusinessSkillApprovalCard';
@@ -11,6 +11,7 @@ import { ChatTurnNavigation, collectChatTurns } from './ChatTurnNavigation';
 import { ComputerApprovalCard } from './ComputerApprovalCard';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { MessageItem } from './MessageItem';
+import { SwarmProgressCard } from './SwarmProgressCard';
 import { ToolApprovalCard } from './ToolApprovalCard';
 import { ToolCallCard } from './ToolCallCard';
 
@@ -203,6 +204,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   }, [messages.length, virtualizer]);
 
+  const swarmProgress = toolCalls.find((tool) => tool.swarmProgress)?.swarmProgress;
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (
@@ -215,7 +217,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, [
     streamingContent,
     streamingThinking,
-    toolCalls.length,
     pendingApprovals.length,
     pendingBusinessApprovals.length,
     isTurnRunning,
@@ -229,10 +230,11 @@ export const ChatView: React.FC<ChatViewProps> = ({
     el.scrollTop = el.scrollHeight;
   };
 
-  const activeToolCalls = toolCalls.filter((tool) => tool.status === 'called' || tool.status === 'running');
+  const activeToolCalls = toolCalls.filter((tool) => !tool.swarmProgress && (tool.status === 'called' || tool.status === 'running'));
+  const thinkingContent = visibleThinkingContent(streamingThinking);
 
   return (
-    <div className="relative min-h-0 flex-1">
+    <div className="relative flex min-h-0 flex-1 flex-col">
       {searchOpen && (
         <div
           data-testid="chat-search-bar"
@@ -308,7 +310,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         ref={scrollContainerRef}
         onScroll={handleScroll}
         data-turn-navigation={turns.length > 0 ? '' : undefined}
-        className="conversation-scroll chat-gutter h-full overflow-y-auto py-4"
+        className="conversation-scroll chat-gutter min-h-0 flex-1 overflow-y-auto py-4"
       >
         {sseState === 'reconnecting' && (
           <div className="mb-3 flex items-center gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-xs text-amber-200">
@@ -482,40 +484,35 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
       )}
 
-      {(isTurnRunning || streamingContent || streamingThinking) && (
+      {(isTurnRunning || streamingContent || thinkingContent) && (
         <div className="mt-3 space-y-3">
-          {isTurnRunning && activeToolCalls.length > 0 && (
-            <div className="space-y-2">
-              {activeToolCalls.map((tool) => (
-                <ToolCallCard key={tool.key} tool={tool} />
-              ))}
+          <div className="flex gap-3">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-600/20 text-indigo-300">
+              {isTurnRunning ? <Loader2 className="h-4 w-4 animate-spin" /> : <Bot className="h-4 w-4" />}
             </div>
-          )}
-
-          {(streamingContent || streamingThinking || isTurnRunning) && (
-            <div className="flex gap-3">
-              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-600/20 text-indigo-300">
-                {isTurnRunning ? <Loader2 className="h-4 w-4 animate-spin" /> : <Bot className="h-4 w-4" />}
-              </div>
-              <div className="max-w-[85%] flex-1 rounded-xl border border-slate-800/80 bg-slate-900/80 px-4 py-3">
-                {streamingThinking && (
-                  <details open={isThinkingStreaming} className="mb-2 rounded-lg border border-slate-800 bg-slate-950/60">
-                    <summary className="cursor-pointer px-2.5 py-1.5 text-xs text-slate-400">
-                      {isThinkingStreaming ? '正在思考...' : '思考过程'}
-                    </summary>
-                    <div className="border-t border-slate-800 px-3 py-2 text-xs text-slate-300 whitespace-pre-wrap">
-                      {streamingThinking}
-                    </div>
-                  </details>
-                )}
-                {streamingContent ? (
-                  <MarkdownRenderer content={streamingContent} />
-                ) : (
-                  <span className="text-xs text-slate-400">正在处理请求...</span>
-                )}
-              </div>
+            <div className="max-w-[85%] flex-1 rounded-xl border border-slate-800/80 bg-slate-900/80 px-4 py-3">
+              {thinkingContent && (
+                <details open={isThinkingStreaming} className="mb-2 rounded-lg border border-slate-800 bg-slate-950/60">
+                  <summary className="cursor-pointer px-2.5 py-1.5 text-xs text-slate-400">
+                    {isThinkingStreaming ? '正在思考...' : '思考过程'}
+                  </summary>
+                  <div className="border-t border-slate-800 px-3 py-2 text-xs text-slate-300 whitespace-pre-wrap">
+                    {thinkingContent}
+                  </div>
+                </details>
+              )}
+              {streamingContent ? (
+                <MarkdownRenderer content={streamingContent} />
+              ) : !swarmProgress && (
+                <span className="text-xs text-slate-400">正在处理请求...</span>
+              )}
+              {swarmProgress && (
+                <div className={streamingContent ? 'mt-2' : undefined}>
+                  <SwarmProgressCard key={swarmProgress.batchId} progress={swarmProgress} />
+                </div>
+              )}
             </div>
-          )}
+          </div>
         </div>
       )}
 
@@ -622,6 +619,19 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
       </div>
 
+      {/* Keep transient tool rows outside the transcript and reserve their slot for the turn. */}
+      {isTurnRunning && (
+        <div className="chat-gutter relative z-10 h-11 shrink-0" data-testid="turn-tool-dock">
+          <div className="relative h-full">
+            {activeToolCalls.length > 0 && (
+              <div className="absolute inset-x-0 bottom-1 max-h-[min(35vh,16rem)] overflow-y-auto overscroll-contain rounded-lg bg-slate-950">
+                {activeToolCalls.map(tool => <ToolCallCard key={tool.key} tool={tool} />)}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {turns.length > 0 && (
         <ChatTurnNavigation
           key={`${sessionId}:${conversationId}`}
@@ -636,7 +646,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           type="button"
           onClick={scrollToBottom}
           aria-label="回到底部"
-          className="absolute bottom-4 right-8 inline-flex items-center gap-1 rounded-full border border-slate-700 bg-slate-900/95 px-3 py-1.5 text-xs font-medium text-slate-200 shadow-lg hover:bg-slate-800"
+          className={`absolute ${isTurnRunning ? 'bottom-14' : 'bottom-4'} right-8 inline-flex items-center gap-1 rounded-full border border-slate-700 bg-slate-900/95 px-3 py-1.5 text-xs font-medium text-slate-200 shadow-lg hover:bg-slate-800`}
         >
           <ArrowDown className="h-3.5 w-3.5" />
           回到底部

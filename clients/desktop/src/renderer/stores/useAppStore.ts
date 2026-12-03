@@ -20,6 +20,7 @@ import {
 } from '../lib/apiClient';
 import {
   buildRecoveredSessionState,
+  mergeSwarmProgress,
   normalizeApprovalFromRest,
   normalizeApprovalFromSse,
   type UiMessage,
@@ -27,6 +28,7 @@ import {
   type UiToolCall,
   type WorkerBarState,
 } from '../lib/sessionRecovery';
+import { endSwarmProgress, parseSwarmOutput, swarmToolName } from '../lib/swarmProgress';
 import { translate, type I18nKey } from '../lib/i18n';
 import { usePreferencesStore } from './usePreferencesStore';
 
@@ -108,6 +110,7 @@ export interface AppState {
   isThinkingStreaming: boolean;
   streamingTruncated: boolean;
   isTurnRunning: boolean;
+  turnConversationId: string | null;
   turnNotice: string | null;
 
   toolCalls: UiToolCall[];
@@ -372,6 +375,7 @@ function reduceSseEvent(
       if (convId) {
         set((s) => ({
           ...selectConversation(s, convId),
+          turnConversationId: convId,
           conversationMode: s.conversationMode === 'new-thread' ? 'continue-current' : s.conversationMode,
         }));
       }
@@ -436,6 +440,17 @@ function reduceSseEvent(
       };
       const name = d.name ?? 'tool';
       const key = d.callId || `${name}-${Date.now()}-${get().toolCalls.length}`;
+      if (name === swarmToolName && d.callId) {
+        const callId = d.callId;
+        const existing = get().toolCalls.find((tool) => tool.name === name &&
+          (tool.callId === callId || (tool.swarmProgress && !tool.callId)));
+        if (existing) {
+          set((s) => ({ toolCalls: s.toolCalls.map((tool) => tool === existing
+            ? { ...tool, callId, arguments: d.arguments, argumentsTruncated: d.argumentsTruncated }
+            : tool) }));
+          return;
+        }
+      }
       set((s) => ({
         isTurnRunning: true,
         toolCalls: [
@@ -460,9 +475,12 @@ function reduceSseEvent(
     case 'tool_started': {
       const d = evtData as { name?: string; callId?: string | null };
       set((s) => {
-        const idx = d.callId
+        let idx = d.callId
           ? s.toolCalls.findIndex((t) => t.callId === d.callId)
           : s.toolCalls.findIndex((t) => t.name === d.name && t.status === 'called');
+        if (idx === -1 && d.name === swarmToolName) {
+          idx = s.toolCalls.findIndex((t) => t.swarmProgress && !t.callId);
+        }
         if (idx === -1) {
           return {
             isTurnRunning: true,
@@ -483,7 +501,7 @@ function reduceSseEvent(
         }
         const copy = [...s.toolCalls];
         const existing = copy[idx]!;
-        copy[idx] = { ...existing, status: 'running' };
+        copy[idx] = { ...existing, callId: existing.callId ?? d.callId ?? null, status: 'running' };
         return { isTurnRunning: true, toolCalls: copy };
       });
       return;
@@ -498,6 +516,14 @@ function reduceSseEvent(
         throttled?: boolean;
         suppressedLines?: number | null;
       };
+      const progress = parseSwarmOutput(d.tool, d.commandTaskId, d.stdout);
+      if (progress) {
+        set((s) => {
+          if (!s.isTurnRunning || s.messages.some((message) => message.swarmProgress?.batchId === progress.batchId)) return s;
+          return { toolCalls: mergeSwarmProgress(s.toolCalls, progress) };
+        });
+        return;
+      }
       set((s) => {
         let realIdx = -1;
         if (d.commandTaskId) {
@@ -568,6 +594,7 @@ function reduceSseEvent(
             .findIndex(
               (t) =>
                 (d.callId && t.callId === d.callId) ||
+                (d.name === swarmToolName && t.swarmProgress && !t.callId) ||
                 (!d.callId && t.name === d.name && t.status !== 'completed' && t.status !== 'failed'),
             );
           if (revIdx === -1) {
@@ -590,6 +617,7 @@ function reduceSseEvent(
           const target = copy[realIdx]!;
           copy[realIdx] = {
             ...target,
+            callId: target.callId ?? d.callId ?? null,
             status: d.success === false ? 'failed' : 'completed',
           };
           return { toolCalls: copy };
@@ -955,11 +983,14 @@ function reduceSseEvent(
       const d = evtData as { error?: string; message?: string | null };
       const msg = d.message || d.error || '发生错误';
       const hadActiveTurn = get().isTurnRunning;
+      const swarmProgress = endSwarmProgress(get().toolCalls.find((tool) => tool.swarmProgress)?.swarmProgress);
       set((s) => ({
         isTurnRunning: false,
         isThinkingStreaming: false,
         turnNotice: msg,
-        messages: s.streamingContent || s.streamingThinking
+        turnConversationId: null,
+        messages: (!s.turnConversationId || s.turnConversationId === s.activeConversationId) &&
+          (s.streamingContent || s.streamingThinking || swarmProgress)
           ? [
               ...s.messages,
               {
@@ -967,6 +998,7 @@ function reduceSseEvent(
                 role: 'assistant',
                 content: s.streamingContent,
                 thinkingContent: s.streamingThinking || null,
+                swarmProgress,
               },
             ]
           : s.messages,
@@ -989,12 +1021,15 @@ function reduceSseEvent(
         (prevState.isTurnRunning || Boolean(prevState.streamingContent || prevState.streamingThinking));
       set((s) => {
         const nextMessages = [...s.messages];
-        if (s.streamingContent || s.streamingThinking) {
+        const swarmProgress = endSwarmProgress(s.toolCalls.find((tool) => tool.swarmProgress)?.swarmProgress);
+        if ((!s.turnConversationId || s.turnConversationId === s.activeConversationId) &&
+            (s.streamingContent || s.streamingThinking || swarmProgress)) {
           nextMessages.push({
             id: `assistant-${evt.id ?? Date.now()}`,
             role: 'assistant',
             content: s.streamingContent || (d.source === 'cancelled' ? '（已取消本回合）' : ''),
             thinkingContent: s.streamingThinking || null,
+            swarmProgress,
             truncated: s.streamingTruncated,
             createdUtc: new Date().toISOString(),
           });
@@ -1003,6 +1038,7 @@ function reduceSseEvent(
           isTurnRunning: false,
           isThinkingStreaming: false,
           messages: nextMessages,
+          turnConversationId: null,
           streamingContent: '',
           streamingThinking: '',
           streamingTruncated: false,
@@ -1047,6 +1083,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   sseState: 'closed',
   activeSessionId: null,
   activeConversationId: null,
+  turnConversationId: null,
   conversationMode: 'reuse-master',
   activeWorkMode: 'Development',
   activeModeVersion: 1,
@@ -1126,6 +1163,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         bufferedSseEvents: [],
         activeSessionId: null,
         activeConversationId: null,
+        turnConversationId: null,
         messages: [],
         messagesTruncated: false,
         streamingContent: '',
@@ -1190,6 +1228,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       bufferedSseEvents: [],
       activeSessionId: sessionId,
       activeConversationId: null,
+      turnConversationId: null,
       messages: [],
       messagesTruncated: false,
       streamingContent: '',
@@ -1228,6 +1267,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       reconcileGeneration: s.reconcileGeneration + 1,
       ...selectConversation(s, conversationId),
       conversationMode: 'continue-current',
+      turnConversationId: null,
       messages: [],
       messagesTruncated: false,
       streamingContent: '',
@@ -1254,6 +1294,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   appendOptimisticUserMessage: (content) =>
     set((state) => ({
       isTurnRunning: true,
+      turnConversationId: state.activeConversationId,
       turnNotice: null,
       streamingContent: '',
       streamingThinking: '',
@@ -1307,6 +1348,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       channelEpoch: recovered.channelEpoch,
       ...selectConversation(s, recovered.activeConversationId),
       isTurnRunning: recovered.isTurnRunning,
+      turnConversationId: recovered.isTurnRunning ? snapshot.activeTurn?.conversationId ?? recovered.activeConversationId : null,
       streamingContent: recovered.streamingContent,
       streamingThinking: recovered.streamingThinking,
       streamingTruncated: recovered.streamingTruncated,

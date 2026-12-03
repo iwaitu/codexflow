@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using CodexFlow.Core.Abstractions;
 using CodexFlow.Core.Agents;
+using CodexFlow.Core.Gateway;
 using CodexFlow.Core.Models;
 using Microsoft.Extensions.AI;
 
@@ -35,8 +36,72 @@ internal sealed class DailySwarm(ILLMExecutor executor, ILogger logger)
         return null;
     }
 
-    internal Task<Reply[]> DelegateAsync(string[] tasks, CancellationToken ct)
-        => Task.WhenAll(tasks.Select(task => DispatchAsync(CreateRequest(task).ToJsonString(WireJson), ct)));
+    internal async Task<Reply[]> DelegateAsync(string[] tasks, string[] labels, Func<GatewaySseEvent, ValueTask> emit, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        var batchId = "swarm:" + NewId();
+        var items = new JsonArray();
+        for (var i = 0; i < tasks.Length; i++)
+        {
+            var label = labels.Length == tasks.Length ? labels[i] : string.Empty;
+            items.Add(new JsonObject
+            {
+                ["label"] = !string.IsNullOrWhiteSpace(label) && label.Length <= 36 && !label.Any(char.IsControl) &&
+                    !label.Contains('\u2028') && !label.Contains('\u2029') ? label.Trim() : string.Empty,
+                ["state"] = "running"
+            });
+        }
+
+        var progress = new JsonObject { ["kind"] = "swarm_progress", ["version"] = 1, ["items"] = items };
+        var seq = 0;
+        ValueTask PublishAsync()
+        {
+            progress["seq"] = ++seq;
+            return emit(new GatewaySseEvent
+            {
+                Type = GatewaySseEventType.ToolOutput,
+                Payload = new Dictionary<string, object?>
+                {
+                    ["type"] = "tool_output", ["tool"] = ToolName, ["commandTaskId"] = batchId,
+                    ["stdout"] = progress.ToJsonString(WireJson)
+                }
+            });
+        }
+
+        await PublishAsync();
+        // Serialize only the snapshot updates. Dispatch remains concurrent and WhenAll retains input order.
+        using var updates = new SemaphoreSlim(1);
+        async Task<Reply> RunAsync(string task, int index)
+        {
+            var state = "failed";
+            try
+            {
+                var reply = await DispatchAsync(CreateRequest(task).ToJsonString(WireJson), ct);
+                state = reply.Succeeded ? "completed" : "failed";
+                return reply;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                state = "cancelled";
+                throw;
+            }
+            finally
+            {
+                await updates.WaitAsync(CancellationToken.None);
+                try
+                {
+                    items[index]!["state"] = state;
+                    await PublishAsync();
+                }
+                finally
+                {
+                    updates.Release();
+                }
+            }
+        }
+
+        return await Task.WhenAll(tasks.Select(RunAsync));
+    }
 
     internal static string FormatReplies(Reply[] replies)
         => new JsonArray(replies.Select(static reply => (JsonNode)reply.Envelope).ToArray()).ToJsonString(WireJson);
@@ -159,20 +224,20 @@ internal sealed class DailySwarm(ILLMExecutor executor, ILogger logger)
             ["jsonrpc"] = "2.0",
             ["id"] = request["id"]!.DeepClone(),
             ["result"] = new JsonObject { ["task"] = task }
-        }, usage);
+        }, usage, error is null);
     }
 
     private static JsonArray TextParts(string text) => new(new JsonObject { ["text"] = text });
 
     private static string NewId() => Guid.NewGuid().ToString("N");
 
-    internal sealed record Reply(JsonObject Envelope, UsageDetails? Usage);
+    internal sealed record Reply(JsonObject Envelope, UsageDetails? Usage, bool Succeeded);
 }
 
-internal sealed class DailySwarmTool(Func<string[], CancellationToken, Task<string>> run) : AIFunction
+internal sealed class DailySwarmTool(Func<string[], string[], CancellationToken, Task<string>> run) : AIFunction
 {
     private static readonly JsonElement Schema = JsonSerializer.Deserialize(
-        """{"type":"object","properties":{"tasks":{"type":"array","minItems":2,"maxItems":4,"items":{"type":"string","maxLength":12000}}},"required":["tasks"],"additionalProperties":false}""",
+        """{"type":"object","properties":{"tasks":{"type":"array","minItems":2,"maxItems":4,"items":{"type":"string","maxLength":12000}},"labels":{"type":"array","minItems":2,"maxItems":4,"items":{"type":"string","maxLength":36},"description":"与 tasks 一一对应的简短进度卡标题，例如时间核对、物资核对。"}},"required":["tasks"],"additionalProperties":false}""",
         SourceGeneratedToolJsonContext.Default.JsonElement);
 
     public override string Name => DailySwarm.ToolName;
@@ -182,8 +247,9 @@ internal sealed class DailySwarmTool(Func<string[], CancellationToken, Task<stri
 
     protected override async ValueTask<object?> InvokeCoreAsync(AIFunctionArguments arguments, CancellationToken cancellationToken)
     {
-        arguments.TryGetValue("tasks", out var value);
-        var tasks = value switch
+        return await run(ReadStrings("tasks"), ReadStrings("labels"), cancellationToken).ConfigureAwait(false);
+
+        string[] ReadStrings(string name) => arguments.GetValueOrDefault(name) switch
         {
             object[] items when items.All(static item => item is string) => items.Cast<string>().ToArray(),
             JsonElement { ValueKind: JsonValueKind.Array } json when json.EnumerateArray().All(static item => item.ValueKind == JsonValueKind.String)
@@ -191,6 +257,5 @@ internal sealed class DailySwarmTool(Func<string[], CancellationToken, Task<stri
             _ => []
         };
 
-        return await run(tasks, cancellationToken).ConfigureAwait(false);
     }
 }

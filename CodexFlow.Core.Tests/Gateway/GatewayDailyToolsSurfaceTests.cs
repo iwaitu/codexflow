@@ -45,6 +45,8 @@ public sealed class GatewayDailyToolsSurfaceTests : IDisposable
         const string successTask = "独立分析成本。";
         const string failedTask = "独立分析风险。";
         var subAgentRequests = new ConcurrentQueue<LLMExecutionRequest>();
+        var progress = new List<JsonElement>();
+        var batchIds = new HashSet<string>();
         string? skillOutput = null;
         string? swarmOutput = null;
         var fakeExecutor = new FakeStreamingLlmExecutor((request, _) =>
@@ -86,7 +88,11 @@ public sealed class GatewayDailyToolsSurfaceTests : IDisposable
                 new ChatResponseUpdate(ChatRole.Assistant,
                 [
                     new FunctionCallContent(callId, DailySwarm.ToolName,
-                        new Dictionary<string, object?> { ["tasks"] = new[] { successTask, failedTask } })
+                        new Dictionary<string, object?>
+                        {
+                            ["tasks"] = new[] { successTask, failedTask },
+                            ["labels"] = new[] { "成本核对", "多行\n标题" }
+                        })
                 ])
             ];
         });
@@ -104,7 +110,18 @@ public sealed class GatewayDailyToolsSurfaceTests : IDisposable
                 UserId = LocalUser.Id,
                 Content = "用 Swarm 子代理并行分析成本和风险。"
             },
-            _ => ValueTask.CompletedTask,
+            evt =>
+            {
+                if (evt.Type == GatewaySseEventType.ToolOutput &&
+                    evt.Payload is Dictionary<string, object?> payload &&
+                    Equals(payload["tool"], DailySwarm.ToolName))
+                {
+                    batchIds.Add(Assert.IsType<string>(payload["commandTaskId"]));
+                    using var snapshot = JsonDocument.Parse(Assert.IsType<string>(payload["stdout"]));
+                    progress.Add(snapshot.RootElement.Clone());
+                }
+                return ValueTask.CompletedTask;
+            },
             TestContext.Current.CancellationToken);
 
         Assert.Contains(BuiltInSkills.All, skill => skill.Id == BuiltInSkills.SwarmSubAgent);
@@ -132,6 +149,62 @@ public sealed class GatewayDailyToolsSurfaceTests : IDisposable
         Assert.Equal("成本集中在人工复核。",
             completed.GetProperty("artifacts")[0].GetProperty("parts")[0].GetProperty("text").GetString());
         Assert.NotEqual(completed.GetProperty("contextId").GetString(), failed.GetProperty("contextId").GetString());
+
+        Assert.Matches("^swarm:[a-f0-9]{32}$", Assert.Single(batchIds));
+        Assert.Equal(new[] { 1, 2, 3 }, progress.Select(p => p.GetProperty("seq").GetInt32()));
+        Assert.All(progress, p =>
+        {
+            Assert.Equal("swarm_progress", p.GetProperty("kind").GetString());
+            Assert.Equal(1, p.GetProperty("version").GetInt32());
+            Assert.Equal("成本核对", p.GetProperty("items")[0].GetProperty("label").GetString());
+            Assert.Equal(string.Empty, p.GetProperty("items")[1].GetProperty("label").GetString());
+        });
+        Assert.All(progress[0].GetProperty("items").EnumerateArray(), i => Assert.Equal("running", i.GetProperty("state").GetString()));
+        Assert.Single(progress[1].GetProperty("items").EnumerateArray(), i => i.GetProperty("state").GetString() == "running");
+        Assert.Equal("completed", progress[2].GetProperty("items")[0].GetProperty("state").GetString());
+        Assert.Equal("failed", progress[2].GetProperty("items")[1].GetProperty("state").GetString());
+    }
+
+    [Fact]
+    public async Task SwarmDelegation_PublishesFastSecondResultWhileFirstStillRunning_ThenCancellation()
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var fastResultPublished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var snapshots = new List<JsonElement>();
+        var model = new Mock<ILLMExecutor>();
+        model.Setup(m => m.StreamAsync(It.IsAny<LLMExecutionRequest>(), It.IsAny<CancellationToken>()))
+            .Returns((LLMExecutionRequest r, CancellationToken ct) => Stream(r, ct));
+        static async IAsyncEnumerable<ChatResponseUpdate> Stream(
+            LLMExecutionRequest request, [EnumeratorCancellation] CancellationToken ct)
+        {
+            if (request.Messages[1].Text == "slow")
+                await Task.Delay(Timeout.InfiniteTimeSpan, ct);
+            yield return new ChatResponseUpdate(ChatRole.Assistant, "finished");
+        }
+
+        var swarm = new DailySwarm(model.Object, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+        var run = swarm.DelegateAsync(["slow", "fast"], [], evt =>
+        {
+            var payload = Assert.IsType<Dictionary<string, object?>>(evt.Payload);
+            using var snapshot = JsonDocument.Parse(Assert.IsType<string>(payload["stdout"]));
+            snapshots.Add(snapshot.RootElement.Clone());
+            if (snapshot.RootElement.GetProperty("items")[1].GetProperty("state").GetString() == "completed")
+                fastResultPublished.TrySetResult();
+            return ValueTask.CompletedTask;
+        }, stop.Token);
+        try
+        {
+            await fastResultPublished.Task.WaitAsync(TimeSpan.FromSeconds(5), stop.Token);
+            Assert.False(run.IsCompleted);
+            Assert.Equal("running", snapshots[1].GetProperty("items")[0].GetProperty("state").GetString());
+        }
+        finally
+        {
+            await stop.CancelAsync();
+        }
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run);
+        Assert.Equal("cancelled", snapshots[^1].GetProperty("items")[0].GetProperty("state").GetString());
+        Assert.Equal("completed", snapshots[^1].GetProperty("items")[1].GetProperty("state").GetString());
     }
 
     [Fact]
