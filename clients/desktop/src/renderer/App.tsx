@@ -125,7 +125,7 @@ export const App: React.FC = () => {
     setComputerState,
     setVerificationReceipt,
     refreshContextWindow,
-    setJobs,
+    refreshJobs,
     setSessionPolicyState,
     dismissPlanModeExitRequest,
   } = useAppStore();
@@ -524,17 +524,6 @@ export const App: React.FC = () => {
       setInspectorOpen(false);
     } else {
       openWorkspaceInspectorTab(tab);
-    }
-  };
-
-  const refreshSessionJobs = async () => {
-    if (!auth || !activeSessionId) return;
-    const sid = activeSessionId;
-    const gen = useAppStore.getState().sessionGeneration;
-    const updatedJobs = await apiClient.listJobs(auth, sid);
-    const cur = useAppStore.getState();
-    if (cur.activeSessionId === sid && cur.sessionGeneration === gen) {
-      setJobs(updatedJobs);
     }
   };
 
@@ -977,11 +966,7 @@ export const App: React.FC = () => {
         return;
       }
       setVerificationReceipt(jobId, receipt);
-      const updatedJobs = await apiClient.listJobs(auth, sid);
-      const afterJobs = useAppStore.getState();
-      if (afterJobs.activeSessionId === sid && afterJobs.sessionGeneration === gen) {
-        setJobs(updatedJobs);
-      }
+      await refreshJobs();
     } catch (error) {
       setTurnNotice(`触发验收失败：${error instanceof Error ? error.message : String(error)}`);
     }
@@ -1670,7 +1655,7 @@ export const App: React.FC = () => {
             })
           }
           onVerifyJob={handleVerifyJob}
-          onJobsMutated={refreshSessionJobs}
+          onJobsMutated={refreshJobs}
         />
       </div>
 

@@ -4,6 +4,7 @@
 
 using CodexFlow.Application.Jobs;
 using CodexFlow.Application.Jobs.Dtos;
+using CodexFlow.Core.Gateway;
 using CodexFlow.Core.Models.Jobs;
 using CodexFlow.Core.Protocols;
 using CodexFlow.Core.Workers;
@@ -174,11 +175,30 @@ namespace CodexFlow.Services.Background
 
         private static BackgroundJobDto WithPlanBinding(BackgroundJobDto view, JobViewSnapshot? job)
         {
-            if (job is not null &&
-                WorkerJobTypes.TryResolveWorkerType(job.JobType, out var workerType) &&
-                workerType is WorkerType.Forge or WorkerType.Explore &&
-                WorkerProjectionHelpers.ParseJson(job.PayloadJson) is { } payload &&
-                payload["planArtifactId"] is JValue { Value: string planId } &&
+            if (job is null || !WorkerJobTypes.TryResolveWorkerType(job.JobType, out var workerType))
+            {
+                return view;
+            }
+
+            var payload = WorkerProjectionHelpers.ParseJson(job.PayloadJson);
+            var title = TextValue(payload?["title"]) ?? TextValue(payload?["description"]);
+            if (title is not null)
+            {
+                var firstBreak = title.IndexOfAny(['\r', '\n']);
+                view.DisplayTitle = BoundedDisplayText(firstBreak < 0 ? title : title[..firstBreak], 96);
+            }
+            if (view.Status == "Completed" && job.Status == "Completed")
+            {
+                var result = WorkerProjectionHelpers.ParseJson(job.ResultPayloadJson);
+                // Verify's raw result is a structured report with command evidence; the runner projects its conclusion separately.
+                var conclusion = workerType == WorkerType.Verify
+                    ? TextValue(result?["verificationSummary"]) ?? TextValue(result?["summary"])
+                    : TextValue(result?["result"]);
+                view.ResultExcerpt = BoundedDisplayText(conclusion, 1500);
+            }
+
+            if (workerType is WorkerType.Forge or WorkerType.Explore &&
+                payload?["planArtifactId"] is JValue { Value: string planId } &&
                 payload["planVersion"] is JValue { Value: string version } &&
                 payload["planHash"] is JValue { Value: string hash } &&
                 !string.IsNullOrWhiteSpace(planId) &&
@@ -191,6 +211,26 @@ namespace CodexFlow.Services.Background
             }
 
             return view;
+        }
+
+        private static string? TextValue(JToken? value) =>
+            value is JValue { Value: string text } && !string.IsNullOrWhiteSpace(text) ? text.Trim() : null;
+
+        private static string? BoundedDisplayText(string? text, int limit)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return null;
+            // A whole JSON report or data block is not a prose excerpt.
+            if (text.StartsWith('{') || text.StartsWith("```json", StringComparison.OrdinalIgnoreCase)) return null;
+            if (text.StartsWith('[') && text.EndsWith(']'))
+            {
+                try { JArray.Parse(text); return null; }
+                catch (Newtonsoft.Json.JsonReaderException) { /* A Markdown link or plain text can begin with a bracket. */ }
+            }
+            var (safe, truncated) = ToolEventSanitizer.TruncateText(text, limit);
+            if (!truncated) return safe;
+            var end = limit - 1;
+            if (char.IsHighSurrogate(safe[end - 1])) end--;
+            return safe[..end] + "…";
         }
 
         /// <summary>

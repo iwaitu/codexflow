@@ -118,16 +118,28 @@ namespace CodexFlow.Services.Background
                     await repairs.OnRepairCompletedAsync(repairJobId, ct).ConfigureAwait(false);
             }
 
-            if (jobSnapshot is not null && ArtifactDependencyRemediationJobs.IsRemediationJob(jobSnapshot.JobType) &&
-                ev.SessionId is { Length: > 0 } sessionId)
+            // The Electron client listens on the gateway SSE channel. Invalidate its job view
+            // on durable worker transitions, including those that produce no worker notification.
+            if (jobSnapshot is not null && ev.SessionId is { Length: > 0 } sessionId)
             {
-                await using var scope = _serviceProvider.CreateAsyncScope();
-                if (scope.ServiceProvider.GetService<Core.Gateway.ICodexGateway>() is { } gateway)
-                    await gateway.PublishEventAsync(sessionId, new Core.Gateway.GatewaySseEvent
-                    {
-                        Type = Core.Gateway.GatewaySseEventType.SystemMessage,
-                        Payload = new Dictionary<string, object?> { ["noticeType"] = "artifact_remediation", ["content"] = string.Empty }
-                    }, ct).ConfigureAwait(false);
+                var noticeType = ArtifactDependencyRemediationJobs.IsRemediationJob(jobSnapshot.JobType)
+                    ? "artifact_remediation"
+                    : Core.Workers.WorkerJobTypes.IsWorkerJobType(jobSnapshot.JobType) && ProjectedStatus(ev.EventType) is not null
+                        ? "background_job_changed"
+                        : null;
+                if (noticeType is not null)
+                {
+                    await using var scope = _serviceProvider.CreateAsyncScope();
+                    if (scope.ServiceProvider.GetService<Core.Gateway.ICodexGateway>() is { } gateway)
+                        await gateway.PublishEventAsync(sessionId, new Core.Gateway.GatewaySseEvent
+                        {
+                            Type = Core.Gateway.GatewaySseEventType.SystemMessage,
+                            Payload = new Dictionary<string, object?>
+                            {
+                                ["noticeType"] = noticeType, ["jobId"] = ev.JobId, ["content"] = string.Empty
+                            }
+                        }, ct).ConfigureAwait(false);
+                }
             }
 
             // 2. Sink to Redis (Hot View)
@@ -231,19 +243,7 @@ namespace CodexFlow.Services.Background
             };
             var fieldsToDelete = new List<string>();
 
-            var statusValue = ev.EventType switch
-            {
-                "JobCreated" => "Queued",
-                "JobStarted" => "Running",
-                "JobCompleted" => "Completed",
-                "JobFailed" => "Failed",
-                "JobCancelled" => "Cancelled",
-                "JobRetried" => "Queued",
-                "JobResumed" => "Queued",
-                "JobRecoveryNeeded" => "FailedRecoveryNeeded",
-                "JobWaitingUser" => "WaitingUser",
-                _ => null
-            };
+            var statusValue = ProjectedStatus(ev.EventType);
 
             if (statusValue != null)
             {
@@ -382,6 +382,21 @@ namespace CodexFlow.Services.Background
 
             return fields;
         }
+
+        private static string? ProjectedStatus(string eventType) =>
+            eventType switch
+            {
+                "JobCreated" => "Queued",
+                "JobStarted" => "Running",
+                "JobCompleted" => "Completed",
+                "JobFailed" => "Failed",
+                "JobCancelled" => "Cancelled",
+                "JobRetried" => "Queued",
+                "JobResumed" => "Queued",
+                "JobRecoveryNeeded" => "FailedRecoveryNeeded",
+                "JobWaitingUser" => "WaitingUser",
+                _ => null
+            };
 
         private async Task BroadcastToSignalRAsync(OutboxEvent ev, JobProjectionSnapshot? jobSnapshot)
         {

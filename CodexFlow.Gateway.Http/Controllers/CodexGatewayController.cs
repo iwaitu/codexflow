@@ -719,8 +719,8 @@ public class CodexGatewayController : GatewayEndpointHandler
                 });
             }
 
-            var swarmHistory = GatewaySessionWorkspaceController.ReadSwarmHistory(m.ToolCallResult);
-            if (!string.IsNullOrEmpty(m.AiContent) || !string.IsNullOrEmpty(m.ThinkingContent) || swarmHistory is not null)
+            var cardHistory = GatewaySessionWorkspaceController.ReadCardHistory(m.ToolCallResult);
+            if (!string.IsNullOrEmpty(m.AiContent) || !string.IsNullOrEmpty(m.ThinkingContent) || cardHistory is not null)
             {
                 var (cleanContent, normalizedThinking) = NormalizeAssistantContentForHistory(m.AiContent, m.ThinkingContent);
                 var assistant = new JsonObject
@@ -730,7 +730,7 @@ public class CodexGatewayController : GatewayEndpointHandler
                     ["content"] = cleanContent,
                     ["thinkingContent"] = normalizedThinking
                 };
-                if (swarmHistory is not null) assistant["toolCallResult"] = swarmHistory;
+                if (cardHistory is not null) assistant["toolCallResult"] = cardHistory;
                 result.Add((JsonNode)assistant);
             }
         }

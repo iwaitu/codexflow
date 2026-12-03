@@ -47,6 +47,7 @@ public sealed class SessionChannel : IAsyncDisposable
     private readonly Lock _turnLock = new();
     private CancellationTokenSource? _activeTurnCts;
     private string? _activeMessageId;
+    private string? _activeOutcomeJobId;
     private string? _activeConversationId;
     private readonly StringBuilder _activeContent = new();
     private readonly StringBuilder _activeThinking = new();
@@ -363,7 +364,8 @@ public sealed class SessionChannel : IAsyncDisposable
                 isActive ? _toolResultsTruncated : _lastCompletedToolResultsTruncated,
                 isActive ? _activeToolOutputs.ToArray() : _lastCompletedToolOutputs.ToArray(),
                 isActive ? _toolOutputsTruncated : _lastCompletedToolOutputsTruncated,
-                _hasTurnTelemetry);
+                _hasTurnTelemetry,
+                isActive ? _activeOutcomeJobId : null);
         }
     }
 
@@ -402,12 +404,32 @@ public sealed class SessionChannel : IAsyncDisposable
                     ReleaseExclusiveUserChatSlot(message);
                 }
 
+                var outcomeJobId = message.Source is GatewayMessageSource.TaskCompleted or GatewayMessageSource.TaskFailed
+                    ? message.Meta.JobId : null;
+                GatewaySseEvent PublishTurnEvent(GatewaySseEvent evt, bool captureTelemetry, bool completeTurn)
+                {
+                    // Background coordinator replies may arrive while the desktop has an optimistic user turn.
+                    if (outcomeJobId is not null && evt.Payload is IReadOnlyDictionary<string, object?> fields)
+                    {
+                        evt = evt with
+                        {
+                            Payload = new Dictionary<string, object?>(fields)
+                            {
+                                ["outcomeJobId"] = outcomeJobId,
+                                ["outcomeConversationId"] = message.ConversationId
+                            }
+                        };
+                    }
+                    return PublishAndCommit(evt, captureTelemetry, completeTurn);
+                }
+
                 using var turnCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 lock (_turnLock)
                 {
                     _hasTurnTelemetry = true;
                     _activeTurnCts = turnCts;
                     _activeMessageId = message.MessageId;
+                    _activeOutcomeJobId = outcomeJobId;
                     _activeConversationId = message.ConversationId;
                     _activeContent.Clear();
                     _activeThinking.Clear();
@@ -439,13 +461,13 @@ public sealed class SessionChannel : IAsyncDisposable
                         }
 
                         // 单锁序原子分配递增序号、捕获快照遥测、更新 _committedEventSeq、入环缓并同步推送订阅者
-                        PublishAndCommit(sseEvent, captureTelemetry: true, completeTurn: false);
+                        PublishTurnEvent(sseEvent, captureTelemetry: true, completeTurn: false);
                         return ValueTask.CompletedTask;
                     }, turnCts.Token);
 
                     // 消息处理完毕后发送 done 事件，并在发布完成事件时原子切换活跃态与 committed seq
                     ReleaseSlotOnce();
-                    var doneEvent = PublishAndCommit(new GatewaySseEvent
+                    var doneEvent = PublishTurnEvent(new GatewaySseEvent
                     {
                         Type = GatewaySseEventType.Done,
                         Payload = new Dictionary<string, object?> { ["messageId"] = message.MessageId, ["source"] = message.Source.ToString() }
@@ -470,7 +492,7 @@ public sealed class SessionChannel : IAsyncDisposable
                     _logger.LogInformation("[Gateway] Session {SessionId} 回合 {MessageId} 已被取消",
                         SessionId, message.MessageId);
                     ReleaseSlotOnce();
-                    var cancelledDone = PublishAndCommit(new GatewaySseEvent
+                    var cancelledDone = PublishTurnEvent(new GatewaySseEvent
                     {
                         Type = GatewaySseEventType.Done,
                         Payload = new Dictionary<string, object?> { ["messageId"] = message.MessageId, ["source"] = "cancelled" }
@@ -503,7 +525,7 @@ public sealed class SessionChannel : IAsyncDisposable
 
                     // 向订阅者推送错误事件
                     ReleaseSlotOnce();
-                    PublishAndCommit(new GatewaySseEvent
+                    PublishTurnEvent(new GatewaySseEvent
                     {
                         Type = GatewaySseEventType.Error,
                         Payload = new Dictionary<string, object?> { ["messageId"] = message.MessageId, ["error"] = ex.Message }
@@ -602,6 +624,7 @@ public sealed class SessionChannel : IAsyncDisposable
 
         _activeTurnCts = null;
         _activeMessageId = null;
+        _activeOutcomeJobId = null;
         _activeConversationId = null;
         _activeContent.Clear();
         _activeThinking.Clear();

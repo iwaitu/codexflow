@@ -252,6 +252,21 @@ describe('SSE parser and recovery scenarios', () => {
     expect(state.toolCalls[1]?.swarmProgress?.items.map((item) => item.state)).toEqual(['completed', 'running']);
   });
 
+  it('restores job links on their origin message and keeps a coordinator outcome out of the user stream', () => {
+    const snapshot = makeBaseSnapshot();
+    const id = '01JZMXVWSN8Y2GTP5M3D7EJH1N';
+    const commandTaskId = 'jobs:0123456789abcdef0123456789abcdef';
+    const output = { tool: 'background_jobs', commandTaskId, stdout: JSON.stringify([id]), stderr: null, throttled: false, suppressedLines: 0 };
+    const messages = [{ ...snapshot.messages[0]!, content: '已派发', toolCallResult: JSON.stringify({ outputs: [output] }) }];
+    const activeTurn = { ...snapshot.activeTurn!, isRunning: true, partialContent: '协调员进度', outcomeJobId: id };
+    const recovered = buildRecoveredSessionState({ ...snapshot, messages, activeTurn, activeToolOutputs: [output] });
+    expect(recovered).toMatchObject({ isTurnRunning: false, streamingContent: '', toolCalls: [], messages: [{ jobIds: [id] }] });
+    const userTurn = buildRecoveredSessionState({ ...snapshot, activeTurn: { ...snapshot.activeTurn!, isRunning: true },
+      activeToolResults: [], activeToolOutputs: [output, output] });
+    expect(userTurn.toolCalls).toHaveLength(1);
+    expect(userTurn.toolCalls[0]?.jobIds).toEqual([id]);
+  });
+
   it('deduplicates replayed events within replay buffer on short disconnect', async () => {
     const seen: Array<{ id?: number; event: string }> = [];
     const reconcileReasons: string[] = [];

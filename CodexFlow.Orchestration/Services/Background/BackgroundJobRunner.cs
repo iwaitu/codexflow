@@ -155,6 +155,7 @@ namespace CodexFlow.Services.Background
             bool enableHeartbeat,
             bool suppressNotifications)
         {
+            TurnBackgroundJobs.DetachWorkerExecution();
             _logger.LogInformation(
                 "BackgroundJobRunner entry. job={JobId} hasClaimToken={HasClaimToken} enableHeartbeat={EnableHeartbeat} suppressNotifications={SuppressNotifications} cancellationRequested={CancellationRequested}",
                 jobId,

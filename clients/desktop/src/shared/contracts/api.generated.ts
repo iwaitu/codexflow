@@ -4936,6 +4936,7 @@ export type components = {
         };
         BackgroundJobDto: {
             artifactVerification?: null | components["schemas"]["BackgroundJobArtifactVerificationDto"];
+            displayTitle?: null | string;
             failure?: null | components["schemas"]["BackgroundJobFailureDto"];
             jobId?: string;
             jobType?: string;
@@ -4949,6 +4950,7 @@ export type components = {
             progress?: number | string;
             recoveryNeeded?: boolean;
             recoveryReason?: null | string;
+            resultExcerpt?: null | string;
             resumeGuidance?: null | string;
             resumeStrategy?: null | string;
             resumeToken?: null | string;
@@ -6336,6 +6338,7 @@ export type components = {
             conversationId: null | string;
             isRunning: boolean;
             messageId: null | string;
+            outcomeJobId?: null | string;
             partialContent?: null | string;
             partialThinking?: null | string;
         };

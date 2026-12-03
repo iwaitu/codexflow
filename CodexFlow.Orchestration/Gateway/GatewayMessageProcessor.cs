@@ -867,15 +867,6 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
             ct).ConfigureAwait(false);
         chatMessages.Add(new ChatMessage(ChatRole.User, modelUserContent));
 
-        var directApprovalAnswer = turnPolicy.WorkMode == SessionWorkMode.Daily || turnPolicy.PlanModeActive
-            ? null
-            : await TryHandleDirectPlanApprovalStartAsync(
-                message,
-                session,
-                workspacePath: session?.WorkspacePath ?? string.Empty,
-                emit,
-                ct).ConfigureAwait(false);
-
         string answer;
         bool usedRuntime;
         var streamedAnswer = new System.Text.StringBuilder();
@@ -954,6 +945,14 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
                 ? liveOut
                 : streamedToolOutputs;
             var outputsTruncated = (channelState?.ToolOutputsTruncated ?? false) || streamedToolOutputsTruncated;
+            if (!ReferenceEquals(rawOutputs, streamedToolOutputs) &&
+                (streamedToolOutputs.Any(o => o.Tool == TurnBackgroundJobs.Tool) || rawOutputs.Any(o => o.Tool == TurnBackgroundJobs.Tool)))
+            {
+                // The channel can also contain late, external output. Only the current processing
+                // scope can establish ownership of jobs in this particular assistant message.
+                var owned = streamedToolOutputs.Where(o => o.Tool == TurnBackgroundJobs.Tool);
+                rawOutputs = owned.Concat(rawOutputs.Where(o => o.Tool != TurnBackgroundJobs.Tool)).ToArray();
+            }
             if (rawOutputs.Count > 50)
             {
                 rawOutputs = rawOutputs.Take(50).ToArray();
@@ -970,22 +969,35 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
                 OrchestrationSnapshotJsonContext.Default.GatewayToolHistoryEnvelope);
         }
 
-        if (!string.IsNullOrWhiteSpace(directApprovalAnswer))
+        try
         {
-            answer = directApprovalAnswer;
-            usedRuntime = false;
-            // The answer of this path is the host's own text: why an approval was refused, or what was started. It used to be persisted as the
-            // assistant's reply and never sent, so a user whose approval was refused saw only that the turn had ended.
-            await emit(new GatewaySseEvent { Type = GatewaySseEventType.Content, Payload = new Dictionary<string, object?> { ["type"] = "content", ["content"] = answer, ["text"] = answer } });
-        }
-        else
-        {
-            // 4. 注册工具：让 AI 决定是否继续规划、启动 worker 或推进当前任务
-            var chatOptions = CreateGatewayChatOptions(message, session, TrackedEmitAsync);
-
-            // 5. 工具调用循环流式对话
-            try
+            // The plan panel posts structured actions to the chat endpoint too. Jobs started by
+            // these controls remain in the plan/jobs panel even when queued behind another turn.
+            await using var jobTurn = turnPolicy.WorkMode == SessionWorkMode.Development && message.Source == GatewayMessageSource.UserChat &&
+                !GatewayStructuredActions.TryGet(message, out _)
+                ? new TurnBackgroundJobs(message.SessionId, TrackedEmitAsync)
+                : null;
+            var directApprovalAnswer = turnPolicy.WorkMode == SessionWorkMode.Daily || turnPolicy.PlanModeActive
+                ? null
+                : await TryHandleDirectPlanApprovalStartAsync(
+                    message,
+                    session,
+                    workspacePath: session?.WorkspacePath ?? string.Empty,
+                    emit,
+                    ct).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(directApprovalAnswer))
             {
+                answer = directApprovalAnswer;
+                usedRuntime = false;
+                // The answer of this path is the host's own text: why an approval was refused, or what was started. It used to be persisted as the
+                // assistant's reply and never sent, so a user whose approval was refused saw only that the turn had ended.
+                await emit(new GatewaySseEvent { Type = GatewaySseEventType.Content, Payload = new Dictionary<string, object?> { ["type"] = "content", ["content"] = answer, ["text"] = answer } });
+            }
+            else
+            {
+                // 4. 注册工具：让 AI 决定是否继续规划、启动 worker 或推进当前任务
+                var chatOptions = CreateGatewayChatOptions(message, session, TrackedEmitAsync);
+
                 if (message.Source == GatewayMessageSource.UserChat)
                 {
                     _computerSessionManager?.ResetEmergencyStopForNewTurn(message.SessionId);
@@ -1027,60 +1039,60 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
                     }
                 }
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            var partial = streamedAnswer.ToString();
+            var finalCancelledAnswer = string.IsNullOrWhiteSpace(partial) ? "[已取消]" : partial + "\n\n[已取消]";
+            var persistedThinking = streamedThinking.Length > 0 ? streamedThinking.ToString() : null;
+            var toolEnvelope = BuildPersistedToolEnvelope();
+            if (toolEnvelope is not null)
             {
-                var partial = streamedAnswer.ToString();
-                var finalCancelledAnswer = string.IsNullOrWhiteSpace(partial) ? "[已取消]" : partial + "\n\n[已取消]";
-                var persistedThinking = streamedThinking.Length > 0 ? streamedThinking.ToString() : null;
-                var toolEnvelope = BuildPersistedToolEnvelope();
-                if (toolEnvelope is not null)
+                await _chatService.AddMessageWithToolcall(
+                    message.UserId,
+                    conversationId!,
+                    userContent,
+                    finalCancelledAnswer,
+                    0,
+                    toolEnvelope,
+                    "codex-v2",
+                    message.Meta.ReplyId ?? "",
+                    "",
+                    persistedThinking);
+            }
+            else
+            {
+                await _chatService.AddMessage(
+                    message.UserId,
+                    conversationId!,
+                    userContent,
+                    finalCancelledAnswer,
+                    0,
+                    "codex-v2",
+                    message.Meta.ReplyId ?? "",
+                    "",
+                    persistedThinking);
+            }
+            throw;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            try
+            {
+                if (BuildPersistedToolEnvelope() is { } failedTurnHistory)
                 {
                     await _chatService.AddMessageWithToolcall(
-                        message.UserId,
-                        conversationId!,
-                        userContent,
-                        finalCancelledAnswer,
-                        0,
-                        toolEnvelope,
-                        "codex-v2",
-                        message.Meta.ReplyId ?? "",
-                        "",
-                        persistedThinking);
+                        message.UserId, conversationId!, userContent, streamedAnswer.ToString(),
+                        0, failedTurnHistory, "codex-v2", message.Meta.ReplyId ?? "", "",
+                        streamedThinking.Length > 0 ? streamedThinking.ToString() : null);
                 }
-                else
-                {
-                    await _chatService.AddMessage(
-                        message.UserId,
-                        conversationId!,
-                        userContent,
-                        finalCancelledAnswer,
-                        0,
-                        "codex-v2",
-                        message.Meta.ReplyId ?? "",
-                        "",
-                        persistedThinking);
-                }
-                throw;
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception saveError)
             {
-                try
-                {
-                    if (BuildPersistedToolEnvelope() is { } failedTurnHistory)
-                    {
-                        await _chatService.AddMessageWithToolcall(
-                            message.UserId, conversationId!, userContent, streamedAnswer.ToString(),
-                            0, failedTurnHistory, "codex-v2", message.Meta.ReplyId ?? "", "",
-                            streamedThinking.Length > 0 ? streamedThinking.ToString() : null);
-                    }
-                }
-                catch (Exception saveError)
-                {
-                    _logger.LogWarning(saveError, "Failed to persist tool history for failed turn {MessageId}", message.MessageId);
-                }
-
-                throw;
+                _logger.LogWarning(saveError, "Failed to persist tool history for failed turn {MessageId}", message.MessageId);
             }
+
+            throw;
         }
 
         // 6. 持久化

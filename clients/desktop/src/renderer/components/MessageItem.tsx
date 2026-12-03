@@ -4,6 +4,7 @@ import { formatFileSize, getAttachmentVisualMeta, parseMessageWithAttachments } 
 import { splitHighlightSegments, visibleThinkingContent } from '../lib/chatSearch';
 import type { UiMessage } from '../lib/sessionRecovery';
 import { AttachmentTypeIcon } from './AttachmentTypeIcon';
+import { BackgroundJobCard } from './BackgroundJobCard';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { SwarmProgressCard } from './SwarmProgressCard';
 
@@ -113,7 +114,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
 
       <div
         data-search-match={hasSearchMatch ? (isActiveSearchMatch ? 'active' : 'match') : undefined}
-        className={`max-w-[85%] rounded-xl px-4 py-3 transition ${
+        className={`max-w-[85%] rounded-xl px-4 py-3 transition ${!isUser && message.jobIds?.length ? 'w-[85%] min-w-0' : ''} ${
           isUser
             ? 'bg-indigo-600/90 text-white'
             : 'border border-slate-800/80 bg-slate-900/80 text-slate-100'
@@ -190,6 +191,12 @@ export const MessageItem: React.FC<MessageItemProps> = ({
         {!isUser && message.swarmProgress && (
           <div className={message.content ? 'mt-2' : undefined}>
             <SwarmProgressCard key={message.swarmProgress.batchId} progress={message.swarmProgress} />
+          </div>
+        )}
+
+        {!isUser && message.jobIds && message.jobIds.length > 0 && (
+          <div className={message.content ? 'mt-2' : undefined}>
+            <BackgroundJobCard jobIds={message.jobIds} />
           </div>
         )}
 

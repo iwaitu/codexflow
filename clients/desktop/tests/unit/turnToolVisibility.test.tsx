@@ -169,6 +169,75 @@ describe('turn tool visibility lifecycle', () => {
     expect(screen.getByText('保留原文 [thoughtSignature]')).toBeVisible();
   });
 
+  it('places bound jobs below the streaming reply, hides the synthetic tool, and keeps the panel link available', () => {
+    const jobId = '01JZMXVWSN8Y2GTP5M3D7EJH1N';
+    const call: UiToolCall = {
+      ...createSampleToolCalls()[0]!, name: 'background_jobs', status: 'running', jobIds: [jobId],
+    };
+    useAppStore.setState({ jobs: [], isInspectorOpen: false, inspectorTab: 'files' });
+    render(<ChatView {...createChatProps()} isTurnRunning streamingContent="已经派单。" toolCalls={[call]} />);
+    const card = screen.getByTestId('background-job-card');
+    const toggle = within(card).getByRole('button', { name: /后台作业.*待同步/ });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.getByText('已经派单。').compareDocumentPosition(card) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByText('background_jobs')).not.toBeInTheDocument();
+    act(() => useAppStore.setState({ jobs: [{ jobId, status: 'Running' }] }));
+    expect(toggle).toHaveTextContent('运行中');
+    fireEvent.click(within(card).getByRole('button', { name: '打开作业面板' }));
+    expect(useAppStore.getState().inspectorTab).toBe('jobs');
+    expect(useAppStore.getState().isInspectorOpen).toBe(true);
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('tracks only the jobs bound to the original message and exposes waiting and recovery details on demand', () => {
+    const idA = '01JZMXVWSN8Y2GTP5M3D7EJH1N';
+    const idB = '01JZMXVWSN8Y2GTP5M3D7EJH1P';
+    useAppStore.setState({ jobs: [
+      { jobId: idA, status: 'Queued', taskId: '解析文件' },
+      { jobId: idB, status: 'FailedRecoveryNeeded', taskId: '复核金额', recoveryReason: '恢复检查点' },
+      { jobId: 'other', status: 'Cancelled' },
+    ] });
+    render(<MessageItem message={{ id: 'old-reply', role: 'assistant', content: '收到。', jobIds: [idA, idB] }} />);
+    const card = screen.getByTestId('background-job-card');
+    const toggle = within(card).getByRole('button', { name: /后台作业.*需恢复.*排队中/ });
+    expect(toggle).not.toHaveTextContent('已取消');
+    expect(within(card).queryByText('复核金额')).not.toBeInTheDocument();
+    act(() => useAppStore.setState({ jobs: [
+      { jobId: idA, status: 'WaitingUser', waitingReason: '等待审核附件' },
+      { jobId: idB, status: 'Failed', recoveryNeeded: true, recoveryReason: '恢复检查点' },
+    ] }));
+    expect(toggle).toHaveTextContent('待审批');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(toggle);
+    expect(within(card).getByText('恢复检查点')).toBeVisible();
+    expect(within(card).getByText('等待审核附件')).toBeVisible();
+    fireEvent.click(toggle);
+    act(() => useAppStore.setState({ jobs: [
+      { jobId: idB, status: 'Cancelled' }, { jobId: idA, status: 'Completed' },
+    ] }));
+    expect(toggle).toHaveTextContent('已取消');
+    expect(toggle).toHaveTextContent('已完成');
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  });
+
+  it('shows the human task name and the worker conclusion with local-only formatting inside bounded details', () => {
+    const jobId = '01JZMXVWSN8Y2GTP5M3D7EJH1N';
+    const result = '**找到 3 个文件。**\n\n<img src="https://example.org/tracker.png"> ![asset](https://example.org/item.png)';
+    useAppStore.setState({ jobs: [{
+      jobId, status: 'Completed', displayTitle: '临时目录核查', resultExcerpt: result, taskId: jobId,
+      latestMessage: 'ExploreWorker used 4 tools.', summary: 'Technical summary',
+    }] });
+    render(<MessageItem message={{ id: 'reply-with-result', role: 'assistant', content: '已安排核查。', jobIds: [jobId] }} />);
+    const card = screen.getByTestId('background-job-card');
+    const toggle = within(card).getByRole('button', { name: /临时目录核查.*已完成/ });
+    expect(within(card).queryByText(/找到 3 个文件/)).not.toBeInTheDocument();
+    fireEvent.click(toggle);
+    expect(within(card).getByText('找到 3 个文件。').tagName).toBe('STRONG');
+    expect(within(card).queryByRole('img')).not.toBeInTheDocument();
+    expect(within(card).queryByText('ExploreWorker used 4 tools.')).not.toBeInTheDocument();
+    expect(within(card).getByRole('list')).toHaveClass('h-32', 'overflow-y-auto');
+  });
+
   it('keeps the turn error notice without creating a tool history message', () => {
     const store = useAppStore.getState();
 

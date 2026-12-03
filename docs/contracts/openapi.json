@@ -6596,6 +6596,18 @@
               "string"
             ]
           },
+          "displayTitle": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "resultExcerpt": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
           "planArtifactId": {
             "type": [
               "null",
@@ -12511,6 +12523,12 @@
           "contentTruncated": {
             "type": "boolean",
             "default": false
+          },
+          "outcomeJobId": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },

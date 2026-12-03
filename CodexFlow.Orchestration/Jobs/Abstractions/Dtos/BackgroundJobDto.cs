@@ -98,6 +98,10 @@ namespace CodexFlow.Application.Jobs.Dtos
         public string? SessionId { get; set; }
         /// <summary>关联的任务标识。</summary>
         public string? TaskId { get; set; }
+        /// <summary>派发时用于展示的简短任务名称。</summary>
+        public string? DisplayTitle { get; set; }
+        /// <summary>已完成作业面向用户的结果摘录。</summary>
+        public string? ResultExcerpt { get; set; }
         /// <summary>派发该任务的计划标识。</summary>
         public string? PlanArtifactId { get; set; }
         /// <summary>派发该任务时的计划版本。</summary>

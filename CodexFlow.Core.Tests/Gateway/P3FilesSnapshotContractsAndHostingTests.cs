@@ -23,9 +23,12 @@ using CodexFlow.Gateway.Contracts;
 using CodexFlow.Local;
 using CodexFlow.Core.Runtime;
 using CodexFlow.Core.Telemetry;
+using CodexFlow.Gateway;
 using CodexFlow.Orchestration.Hosting;
 using CodexFlow.Orchestration.Jobs;
 using CodexFlow.Orchestration.Services;
+using CodexFlow.Orchestration.Persistence;
+using CodexFlow.Services.Background;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
@@ -527,6 +530,8 @@ public sealed class P3FilesSnapshotContractsAndHostingTests : IDisposable
         var batchId = "swarm:" + Guid.NewGuid().ToString("N");
         const string progress = """{"kind":"swarm_progress","version":1,"seq":3,"items":[{"label":"Time","state":"completed"},{"label":"Seats","state":"completed"}]}""";
         var swarm = new GatewayChannelToolOutputSnapshot("swarm_delegate", batchId, progress, null, false, null);
+        var jobLinks = new GatewayChannelToolOutputSnapshot("background_jobs", "jobs:" + Guid.NewGuid().ToString("N"),
+            JsonSerializer.Serialize(new[] { Ulid.NewUlid().ToString() }), null, false, null);
         var logs = Enumerable.Range(0, 45).Select(i =>
             new GatewayChannelToolOutputSnapshot("run_shell", $"shell-{i}", new string('x', 1400), null, false, null));
         var largeHistory = JsonSerializer.Serialize(new
@@ -534,7 +539,7 @@ public sealed class P3FilesSnapshotContractsAndHostingTests : IDisposable
             results = Enumerable.Range(0, 15).Select(i => new GatewayChannelToolResultSnapshot(
                 "computer_act", $"c{i}", i != 14, i == 14 ? "window drift" : new string('x', 4200), false)),
             resultsTruncated = false,
-            outputs = logs.Append(swarm),
+            outputs = logs.Append(swarm).Append(jobLinks),
             outputsTruncated = false
         });
         await chat.AddMessageWithToolcall(LocalUser.Id, conversationId, "u", "", 0, largeHistory, "codex-v2", "", "", null);
@@ -559,9 +564,192 @@ public sealed class P3FilesSnapshotContractsAndHostingTests : IDisposable
         var conversation = await client.GetFromJsonAsync<JsonElement>($"/api/gateway/history/{conversationId}");
         var cardMessage = Assert.Single(conversation.EnumerateArray(), row => row.TryGetProperty("toolCallResult", out _));
         using var cardHistory = JsonDocument.Parse(cardMessage.GetProperty("toolCallResult").GetString()!);
-        var cardOutput = Assert.Single(cardHistory.RootElement.GetProperty("outputs").EnumerateArray());
+        var cards = cardHistory.RootElement.GetProperty("outputs").EnumerateArray().ToArray();
+        Assert.Equal(2, cards.Length);
+        var cardOutput = Assert.Single(cards, row => row.GetProperty("Tool").GetString() == "swarm_delegate");
         Assert.Equal(progress, cardOutput.GetProperty("Stdout").GetString());
+        Assert.Contains(cards, row => row.GetProperty("Stdout").GetString() == jobLinks.Stdout);
+        Assert.Contains(history.RootElement.GetProperty("outputs").EnumerateArray(), row => row.GetProperty("Stdout").GetString() == jobLinks.Stdout);
         Assert.False(cardHistory.RootElement.TryGetProperty("results", out _));
+    }
+
+    [Fact]
+    public async Task JobAssociations_IgnoreStaleScopeOtherSessionNonWorkerAndRegressiveOrMalformedSnapshot()
+    {
+        var outputs = new List<GatewayChannelToolOutputSnapshot>();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task lateCreation;
+        var ids = Enumerable.Range(0, 33).Select(_ => Ulid.NewUlid().ToString()).ToArray();
+        await using (var closedTurn = new TurnBackgroundJobs("owner", _ => throw new InvalidOperationException("Closed scope emitted")))
+        {
+            lateCreation = Task.Run(async () =>
+            {
+                await release.Task;
+                await TurnBackgroundJobs.RecordCreationAsync("owner", "ExploreWorker", ids[0]);
+            });
+        }
+        release.SetResult();
+        await lateCreation;
+        await using (var turn = new TurnBackgroundJobs("owner", evt =>
+        {
+            var p = Assert.IsType<Dictionary<string, object?>>(evt.Payload);
+            outputs.Add(new GatewayChannelToolOutputSnapshot((string)p["tool"]!, (string)p["commandTaskId"]!,
+                (string)p["stdout"]!, null, false, null));
+            return ValueTask.CompletedTask;
+        }))
+        {
+            await TurnBackgroundJobs.RecordCreationAsync("other", "ExploreWorker", ids[0]);
+            await TurnBackgroundJobs.RecordCreationAsync("owner", "not-worker", ids[0]);
+            Assert.Empty(outputs);
+            foreach (var id in ids) await TurnBackgroundJobs.RecordCreationAsync("owner", "ExploreWorker", id);
+            await TurnBackgroundJobs.RecordCreationAsync("owner", "ExploreWorker", ids[0]);
+        }
+        Assert.Equal(32, outputs.Count);
+        var final = outputs[^1];
+        Assert.Equal(ids.Take(32), JsonSerializer.Deserialize<string[]>(final.Stdout!));
+        var ordinary = new GatewayChannelToolOutputSnapshot("run_shell", "s", "output", null, false, null);
+        var retained = new List<GatewayChannelToolOutputSnapshot> { ordinary, ordinary };
+        Assert.False(GatewayToolHistoryEnvelope.RecordOutput(retained, final, 2));
+        Assert.True(GatewayToolHistoryEnvelope.RecordOutput(retained, outputs[0], 2));
+        Assert.False(GatewayToolHistoryEnvelope.RecordOutput(retained, final with { Stdout = "[\"invalid\"]" }, 2));
+        Assert.Equal(final, retained[0]);
+    }
+
+    [Fact]
+    public async Task DevelopmentChat_AttachesOnlyWorkersCreatedByThatTurn_AcrossBothHistoryEndpoints()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var created = new List<string>();
+        var approvedJobs = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        await using var host = await P3TestHost.StartAsync(_root, Path.Combine(_root, "jobs", "appsettings.json"),
+            ExecutionBackend.Local, ExecutionPermissionMode.Ask, configureServices: (services, cfg) =>
+            {
+                services.AddSingleton(Mock.Of<IChatClient>());
+                services.AddCodexFlowRuntime(cfg);
+                services.RemoveAll<IHostedService>();
+                services.RemoveAll<ILLMExecutor>();
+                services.AddScoped<ILLMExecutor>(_ => new SimpleStubLlmExecutor());
+                services.RemoveAll<IPlanTaskDispatchService>();
+                services.AddScoped<IPlanTaskDispatchService>(sp =>
+                {
+                    var dispatcher = new Mock<IPlanTaskDispatchService>();
+                    dispatcher.Setup(d => d.DispatchNextAsync(It.IsAny<PlanTaskDispatchRequest>(), It.IsAny<CancellationToken>()))
+                        .Returns(async (PlanTaskDispatchRequest request, CancellationToken _) =>
+                        {
+                            var id = await sp.GetRequiredService<IBackgroundJobService>().CreateJobAsync(request.SessionId, "T1", "ExploreWorker", "{}");
+                            approvedJobs.Enqueue(id);
+                            return new PlanTaskDispatchResult(PlanTaskDispatchStatus.Dispatched, "started", "T1", "审查", id, "ExploreWorker");
+                        });
+                    return dispatcher.Object;
+                });
+                services.RemoveAll<IQueryRuntimeEngine>();
+                services.AddScoped<IQueryRuntimeEngine>(sp =>
+                {
+                    var jobs = sp.GetRequiredService<IBackgroundJobService>();
+                    var runtime = new Mock<IQueryRuntimeEngine>();
+                    runtime.Setup(x => x.ExecuteAsync(It.IsAny<QueryRuntimeRequest>(), It.IsAny<IQueryRuntimeEventSink>(), It.IsAny<CancellationToken>()))
+                        .Returns(async (QueryRuntimeRequest request, IQueryRuntimeEventSink sink, CancellationToken token) =>
+                        {
+                            if (!entered.Task.IsCompleted)
+                            {
+                                Assert.NotNull(request.Session);
+                                created.Add(await jobs.CreateJobAsync(request.Session.Id, null, "ExploreWorker", "{}"));
+                                entered.SetResult();
+                                await release.Task.WaitAsync(token);
+                                created.Add(await jobs.CreateJobAsync(request.Session.Id, null, "VerifyWorker", "{}"));
+                            }
+                            return await new StubRuntimeEngine(sp.GetRequiredService<ICodexGateway>(), () => 2, () => { })
+                                .ExecuteAsync(request, sink, token);
+                        });
+                    return runtime.Object;
+                });
+            });
+        using var client = host.CreateNormalClient();
+        using var scope = host.Services.CreateScope();
+        var chat = scope.ServiceProvider.GetRequiredService<IChatService>();
+        var processor = scope.ServiceProvider.GetRequiredService<IGatewayMessageProcessor>();
+        var jobs = scope.ServiceProvider.GetRequiredService<IBackgroundJobService>();
+        var session = await chat.CreateSession(LocalUser.Id, "dev", SessionWorkMode.Development);
+        var conversation = await chat.CreateConversationInSession(LocalUser.Id, session, name: "Worker associations");
+        var ct = TestContext.Current.CancellationToken;
+        const string markdown = "# 核查活动";
+        var hash = PlanArtifactSupport.ComputeMarkdownHash(markdown);
+        var plan = new PlanArtifact
+        {
+            Id = "worker-plan", SessionId = session, Version = "v1", Markdown = markdown,
+            Status = PlanArtifactStatus.Approved, Approval = new PlanApprovalRecord
+            {
+                ApprovedByUserId = LocalUser.Id, ApprovedMarkdownHash = hash, ApprovedPlanVersion = "v1"
+            }
+        };
+        await scope.ServiceProvider.GetRequiredService<IPlanArtifactStore>().SaveAsync(plan, ct);
+        using var control = host.CreateControlClient();
+        async Task SubmitPlanButtonAsync(string label)
+        {
+            using var submission = await control.PostAsJsonAsync("/api/gateway/chat", new
+            {
+                sessionId = session, conversationId = conversation, message = label,
+                structuredAction = new { action = "approve", planArtifactId = plan.Id, planVersion = plan.Version,
+                    planHash = hash, idempotencyKey = Guid.NewGuid().ToString("N"), startExecution = true }
+            }, ct);
+            Assert.Equal(HttpStatusCode.Accepted, submission.StatusCode);
+            var deadline = DateTime.UtcNow.AddSeconds(12);
+            while (true)
+            {
+                using var read = host.Services.CreateScope();
+                var rows = await read.ServiceProvider.GetRequiredService<IChatService>().GetConversationMessages(conversation);
+                if (rows.FirstOrDefault(m => m.UserContent == label) is { } row)
+                {
+                    Assert.Contains("T1", row.AiContent);
+                    Assert.DoesNotContain("background_jobs", row.ToolCallResult ?? "");
+                    return;
+                }
+                Assert.True(DateTime.UtcNow < deadline, "No persisted reply to plan button " + label);
+                await Task.Delay(40, ct);
+            }
+        }
+        Task SendAsync(string content, Func<GatewaySseEvent, ValueTask>? emit = null) => processor.ProcessAsync(new GatewayMessage
+        {
+            Source = GatewayMessageSource.UserChat, UserId = LocalUser.Id, SessionId = session,
+            ConversationId = conversation, Content = content
+        }, emit ?? (_ => ValueTask.CompletedTask), ct);
+
+        var first = SendAsync("核对物资");
+        string concurrent;
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            concurrent = await jobs.CreateJobAsync(session, null, "ExploreWorker", "{}");
+            await SubmitPlanButtonAsync("按钮：另一轮运行期间");
+        }
+        finally { release.TrySetResult(); }
+        await first;
+        var after = await jobs.CreateJobAsync(session, null, "ExploreWorker", "{}");
+        await SubmitPlanButtonAsync("按钮：当前空闲");
+        Assert.Equal(2, approvedJobs.Count);
+        await SendAsync("补充说明");
+        var snap = await client.GetFromJsonAsync<SessionSnapshotDto>($"/api/gateway/session/{session}/snapshot?conversationId={conversation}", ct);
+        var fromSnapshot = Assert.Single(snap!.Messages, m => m.ToolCallResult?.Contains("background_jobs") == true);
+        var history = await client.GetFromJsonAsync<JsonElement>($"/api/gateway/history/{conversation}", ct);
+        var fromHistory = Assert.Single(history.EnumerateArray(), m => m.TryGetProperty("toolCallResult", out _));
+        Assert.Equal(fromSnapshot.Id, fromHistory.GetProperty("id").GetString());
+        foreach (var raw in new[] { fromSnapshot.ToolCallResult!, fromHistory.GetProperty("toolCallResult").GetString()! })
+        {
+            using var json = JsonDocument.Parse(raw);
+            var batch = Assert.Single(json.RootElement.GetProperty("outputs").EnumerateArray(), o => o.GetProperty("Tool").GetString() == "background_jobs");
+            Assert.Equal(created, JsonSerializer.Deserialize<string[]>(batch.GetProperty("Stdout").GetString()!));
+            Assert.DoesNotContain(concurrent, raw);
+            Assert.DoesNotContain(after, raw);
+            Assert.All(approvedJobs, fromButton => Assert.DoesNotContain(fromButton, raw));
+        }
+        await SendAsync("批准并开始执行计划。", evt => evt.Type == GatewaySseEventType.ToolOutput
+            ? throw new IOException("Simulated disconnected card subscriber")
+            : ValueTask.CompletedTask);
+        var direct = (await chat.GetConversationMessages(conversation)).Single(m => m.UserContent == "批准并开始执行计划。");
+        Assert.Equal(3, approvedJobs.Count);
+        Assert.Contains(approvedJobs.Last(), direct.ToolCallResult);
+        Assert.Contains("T1", direct.AiContent);
     }
 
     [Fact]

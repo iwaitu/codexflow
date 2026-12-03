@@ -38,7 +38,7 @@ internal static class WorkerProjectionHelpers
         var resultPayload = ParseJson(resultPayloadJson);
         var resultSummary = resultPayload?["summary"]?.Value<string>()
             ?? resultPayload?["message"]?.Value<string>()
-            ?? resultPayload?["result"]?.Value<string>();
+            ?? (resultPayload?["result"] as JValue)?.Value<string>();
         if (!string.IsNullOrWhiteSpace(resultSummary))
         {
             return NormalizeSummary(resultSummary);

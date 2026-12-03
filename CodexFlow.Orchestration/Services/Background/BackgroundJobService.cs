@@ -132,6 +132,14 @@ namespace CodexFlow.Services.Background
             {
                 _jobSignal.Pulse();
             }
+            try
+            {
+                await TurnBackgroundJobs.RecordCreationAsync(sessionId, jobType, job.JobId).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not publish the chat association for persisted job {JobId}", job.JobId);
+            }
             return job.JobId;
         }
 
