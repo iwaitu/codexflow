@@ -136,6 +136,7 @@ namespace CodexFlow.Application
                     Id = Guid.NewGuid().ToString("N"),
                     ConversationId = conversationId,
                     UserContent = userContent ?? string.Empty,
+                    MessageType = IvilsonChatMessage.MatchesLegacyTaskBoundary(userContent) ? IvilsonChatMessage.UserChatType : null,
                     AiContent = aiContent ?? string.Empty,
                     ThinkingContent = thinkingContent,
                     TokenUsed = tokenUsed,

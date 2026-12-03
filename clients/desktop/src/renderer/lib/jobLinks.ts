@@ -43,7 +43,7 @@ export function mergeJobLinks(tools: UiToolCall[], links: JobLinks): UiToolCall[
   }];
 }
 
-export function readJobLinks(history: string | null | undefined): string[] | undefined {
+export function readJobLinks(history: string | null | undefined): JobLinks | undefined {
   if (!history?.includes(jobLinksTool)) return;
   const data = parseJson(history);
   if (!data || typeof data !== 'object' || !('outputs' in data) || !Array.isArray(data.outputs)) return;
@@ -53,5 +53,5 @@ export function readJobLinks(history: string | null | undefined): string[] | und
     const next = parseJobLinks(output.Tool ?? output.tool, output.CommandTaskId ?? output.commandTaskId, output.Stdout ?? output.stdout);
     if (next && (!latest || (latest.batchId === next.batchId && extendsLinks(latest.ids, next.ids)))) latest = next;
   }
-  return latest?.ids;
+  return latest;
 }

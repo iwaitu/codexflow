@@ -98,11 +98,11 @@ internal static class SimpleGatewayEndpoints
         }).Produces(StatusCodes.Status200OK);
 
         jobs.MapPost("/{jobId}/retry", static (HttpContext context, [FromServices] BackgroundJobController handler,
-            [FromRoute] string jobId) =>
+            [FromRoute] string jobId, [FromBody(EmptyBodyBehavior = Microsoft.AspNetCore.Mvc.ModelBinding.EmptyBodyBehavior.Allow)] JobRetryRequest? request) =>
         {
             handler.Bind(context);
-            return handler.RetryJob(jobId);
-        }).Produces(StatusCodes.Status200OK);
+            return handler.RetryJob(jobId, request);
+        }).Accepts<JobRetryRequest>(isOptional: true, Json, "text/json", "application/*+json").Produces(StatusCodes.Status200OK);
 
         jobs.MapPost("/{jobId}/resume", static (HttpContext context, [FromServices] BackgroundJobController handler,
             [FromRoute] string jobId, [FromBody(EmptyBodyBehavior = Microsoft.AspNetCore.Mvc.ModelBinding.EmptyBodyBehavior.Allow)]
@@ -165,6 +165,13 @@ internal static class SimpleGatewayEndpoints
 
     private static void MapArtifactVerification(IEndpointRouteBuilder endpoints)
     {
+        endpoints.MapPost("/api/gateway/artifacts/candidate-check", static (HttpContext context,
+            [FromServices] GatewayArtifactController handler, [FromBody] CandidateCheckRequest request, CancellationToken ct) =>
+        {
+            handler.Bind(context);
+            return handler.CheckCandidate(request, ct);
+        }).WithTags("GatewayArtifact").RequireAuthorization(Bearer(ActiveUser))
+            .Accepts<CandidateCheckRequest>(Json).ProducesJson<CandidateCheckReceipt>();
         endpoints.MapPost("/api/gateway/artifacts/verify", static (HttpContext context,
             [FromServices] GatewayArtifactController handler, [FromBody] VerifyForgeArtifactRequest request, CancellationToken ct) =>
         {
@@ -241,6 +248,7 @@ internal static class SimpleGatewayEndpoints
 
 [JsonSourceGenerationOptions(JsonSerializerDefaults.Web)]
 [JsonSerializable(typeof(CreateBackgroundJobRequest))]
+[JsonSerializable(typeof(JobRetryRequest))]
 [JsonSerializable(typeof(ResumeJobRequest))]
 [JsonSerializable(typeof(ContinueWorkerHttpRequest))]
 [JsonSerializable(typeof(JobReasonResponse))]
@@ -263,6 +271,8 @@ internal static class SimpleGatewayEndpoints
 [JsonSerializable(typeof(SubmitExecutionApprovalResponse))]
 [JsonSerializable(typeof(ExecutionApprovalErrorResponse))]
 [JsonSerializable(typeof(VerifyForgeArtifactRequest))]
+[JsonSerializable(typeof(CandidateCheckRequest))]
+[JsonSerializable(typeof(CandidateCheckReceipt))]
 [JsonSerializable(typeof(ForgeArtifactVerificationReceipt))]
 [JsonSerializable(typeof(ExecutionSettingsDto))]
 [JsonSerializable(typeof(UpdateExecutionSettingsRequest))]

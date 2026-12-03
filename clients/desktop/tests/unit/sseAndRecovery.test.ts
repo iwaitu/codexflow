@@ -261,10 +261,10 @@ describe('SSE parser and recovery scenarios', () => {
     const activeTurn = { ...snapshot.activeTurn!, isRunning: true, partialContent: '协调员进度', outcomeJobId: id };
     const recovered = buildRecoveredSessionState({ ...snapshot, messages, activeTurn, activeToolOutputs: [output] });
     expect(recovered).toMatchObject({ isTurnRunning: false, streamingContent: '', toolCalls: [], messages: [{ jobIds: [id] }] });
-    const userTurn = buildRecoveredSessionState({ ...snapshot, activeTurn: { ...snapshot.activeTurn!, isRunning: true },
-      activeToolResults: [], activeToolOutputs: [output, output] });
-    expect(userTurn.toolCalls).toHaveLength(1);
-    expect(userTurn.toolCalls[0]?.jobIds).toEqual([id]);
+    const nextOutput = { ...output, commandTaskId: 'jobs:ffffffffffffffffffffffffffffffff' };
+    const userTurn = buildRecoveredSessionState({ ...snapshot, messages, activeTurn: { ...snapshot.activeTurn!, isRunning: true },
+      activeToolResults: [], activeToolOutputs: [output, nextOutput, nextOutput] });
+    expect(userTurn.toolCalls).toMatchObject([{ key: nextOutput.commandTaskId, jobIds: [id] }]);
   });
 
   it('deduplicates replayed events within replay buffer on short disconnect', async () => {

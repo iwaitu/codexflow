@@ -45,6 +45,7 @@ namespace CodexFlow.Services.Background
             // Try Redis first
             var redisData = await _hotView.GetAsync(jobId);
             var dbSnapshotRaw = await _jobs.FindViewAsync(jobId);
+            if (dbSnapshotRaw is not null) dbSnapshotRaw = ForCurrentAttempt(dbSnapshotRaw);
 
             var dbSnapshot = dbSnapshotRaw == null
                 ? null
@@ -84,7 +85,7 @@ namespace CodexFlow.Services.Background
                         dbSnapshotRaw.ErrorMessage)
                 };
             
-            if (redisData.Count > 0)
+            if (redisData.Count > 0 && !(dbSnapshotRaw is { Attempt: > 0 } && WorkerJobTypes.IsWorkerJobType(dbSnapshotRaw.JobType)))
             {
                 var dict = redisData;
                 var redisStatus = dict.GetValueOrDefault("Status", dbSnapshot?.Status ?? "Queued");
@@ -170,6 +171,14 @@ namespace CodexFlow.Services.Background
             return job;
         }
 
+        // The runner needs the previous result for recovery. Do not publish it as output of the queued/running retry.
+        private static JobViewSnapshot ForCurrentAttempt(JobViewSnapshot job) =>
+            job.Attempt > 0 && job.StatusCode is Domain.Jobs.BackgroundJobStatus.Queued or Domain.Jobs.BackgroundJobStatus.Running &&
+            WorkerJobTypes.IsWorkerJobType(job.JobType)
+                ? job with { ResultPayloadJson = null, ShortSummary = job.StatusCode == Domain.Jobs.BackgroundJobStatus.Queued
+                    ? "等待执行本次重试" : job.LatestCheckpointStep ?? "本次重试执行中" }
+                : job;
+
         private static bool IsTerminalStatus(string? status)
             => status is "Completed" or "Failed" or "Cancelled" or "FailedRecoveryNeeded";
 
@@ -210,13 +219,18 @@ namespace CodexFlow.Services.Background
                 view.PlanHash = hash;
             }
 
+            view.Attempt = job.Attempt;
+            view.ManualRetryCount = (payload?["failureHistory"] as JArray)?.Count ?? 0;
+            view.MaxManualRetries = BackgroundJobService.MaxManualRetries;
+            CandidateCheckService.Project(view, job);
+            view.A2aTask = WorkerA2a.Project(view, job);
             return view;
         }
 
         private static string? TextValue(JToken? value) =>
             value is JValue { Value: string text } && !string.IsNullOrWhiteSpace(text) ? text.Trim() : null;
 
-        private static string? BoundedDisplayText(string? text, int limit)
+        internal static string? BoundedDisplayText(string? text, int limit)
         {
             if (string.IsNullOrWhiteSpace(text)) return null;
             // A whole JSON report or data block is not a prose excerpt.
@@ -244,7 +258,7 @@ namespace CodexFlow.Services.Background
             // unless we specifically build one.
             var jobs = await _jobs.ReadSessionViewsAsync(sessionId);
 
-            return jobs.Select(job => WithPlanBinding(new BackgroundJobDto
+            return jobs.Select(ForCurrentAttempt).Select(job => WithPlanBinding(new BackgroundJobDto
             {
                 JobId = job.JobId,
                 SessionId = job.SessionId,

@@ -195,6 +195,46 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/JobRetryRequest"
+                  }
+                ]
+              }
+            },
+            "text/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/JobRetryRequest"
+                  }
+                ]
+              }
+            },
+            "application/*+json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "type": "null"
+                  },
+                  {
+                    "$ref": "#/components/schemas/JobRetryRequest"
+                  }
+                ]
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "OK"
@@ -476,6 +516,55 @@
         "responses": {
           "200": {
             "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/gateway/artifacts/candidate-check": {
+      "post": {
+        "tags": [
+          "GatewayArtifact"
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CandidateCheckRequest"
+              }
+            },
+            "text/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CandidateCheckRequest"
+              }
+            },
+            "application/*+json": {
+              "schema": {
+                "$ref": "#/components/schemas/CandidateCheckRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CandidateCheckReceipt"
+                }
+              },
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/CandidateCheckReceipt"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CandidateCheckReceipt"
+                }
+              }
+            }
           }
         }
       }
@@ -6581,6 +6670,56 @@
       "BackgroundJobDto": {
         "type": "object",
         "properties": {
+          "attempt": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "manualRetryCount": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "maxManualRetries": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "a2aTask": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/WorkerA2aTaskDto"
+              }
+            ]
+          },
+          "candidateCommit": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "candidateCheck": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/CandidateCheckReceipt"
+              }
+            ]
+          },
           "jobId": {
             "type": "string"
           },
@@ -7977,6 +8116,144 @@
             "type": "boolean"
           },
           "status": {
+            "type": "string"
+          }
+        }
+      },
+      "CandidateCheckReceipt": {
+        "required": [
+          "operationId",
+          "attempt",
+          "commit",
+          "status",
+          "stage",
+          "stages",
+          "testCount",
+          "reason",
+          "startedAtUtc",
+          "completedAtUtc"
+        ],
+        "type": "object",
+        "properties": {
+          "operationId": {
+            "type": "string"
+          },
+          "attempt": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "commit": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "stage": {
+            "type": "string"
+          },
+          "stages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CandidateCheckStage"
+            }
+          },
+          "testCount": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "reason": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "startedAtUtc": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "completedAtUtc": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          },
+          "imageId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "CandidateCheckRequest": {
+        "required": [
+          "sessionId",
+          "jobId",
+          "expectedAttempt",
+          "expectedCommit"
+        ],
+        "type": "object",
+        "properties": {
+          "sessionId": {
+            "type": "string"
+          },
+          "jobId": {
+            "type": "string"
+          },
+          "expectedAttempt": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "expectedCommit": {
+            "type": "string"
+          },
+          "expectedOperationId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
+      },
+      "CandidateCheckStage": {
+        "required": [
+          "name",
+          "exitCode",
+          "passed",
+          "outputSha256"
+        ],
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "exitCode": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "passed": {
+            "type": "boolean"
+          },
+          "outputSha256": {
             "type": "string"
           }
         }
@@ -9739,6 +10016,37 @@
       "IFormFile": {
         "type": "string",
         "format": "binary"
+      },
+      "JobRetryRequest": {
+        "required": [
+          "guidance",
+          "expectedAttempt",
+          "requestId"
+        ],
+        "type": "object",
+        "properties": {
+          "guidance": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "expectedAttempt": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "requestId": {
+            "type": [
+              "null",
+              "string"
+            ]
+          }
+        }
       },
       "JsonElement": { },
       "ModelSettingsDto": {
@@ -13199,6 +13507,124 @@
           },
           "jobId": {
             "type": "string"
+          }
+        }
+      },
+      "WorkerA2aArtifactDto": {
+        "required": [
+          "artifactId",
+          "name",
+          "parts"
+        ],
+        "type": "object",
+        "properties": {
+          "artifactId": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkerA2aPartDto"
+            }
+          }
+        }
+      },
+      "WorkerA2aMessageDto": {
+        "required": [
+          "messageId",
+          "role",
+          "contextId",
+          "taskId",
+          "parts"
+        ],
+        "type": "object",
+        "properties": {
+          "messageId": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "contextId": {
+            "type": "string"
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkerA2aPartDto"
+            }
+          }
+        }
+      },
+      "WorkerA2aPartDto": {
+        "required": [
+          "text"
+        ],
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        }
+      },
+      "WorkerA2aStatusDto": {
+        "required": [
+          "state",
+          "message"
+        ],
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string"
+          },
+          "message": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/WorkerA2aMessageDto"
+              }
+            ]
+          }
+        }
+      },
+      "WorkerA2aTaskDto": {
+        "required": [
+          "id",
+          "contextId",
+          "status",
+          "referenceTaskIds",
+          "artifacts"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "contextId": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/WorkerA2aStatusDto"
+          },
+          "referenceTaskIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "artifacts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/WorkerA2aArtifactDto"
+            }
           }
         }
       },

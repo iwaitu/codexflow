@@ -10,6 +10,7 @@ import type {
 import type { ParsedSseEvent } from '@shared/contracts/sse.generated';
 import {
   apiClient,
+  jobCounter,
   type BackgroundJob,
   type PlanModeExitRequestState,
   type SessionContextWindow,
@@ -51,7 +52,7 @@ export type InspectorTab = 'files' | 'changes' | 'jobs' | 'browser' | 'computer'
 type JobActivity = (
   | { kind: 'calling' | 'returned' | 'failed'; toolName: string }
   | { kind: 'error' }
-) & { observedAt: number };
+) & { observedAt: number; attempt?: number };
 
 export interface ConversationTitleUpdate {
   conversationId: string;
@@ -211,10 +212,12 @@ function refreshSessionJobs(get: () => AppState): void {
 
 function keepRunningJobActivity(jobs: BackgroundJob[], activity: AppState['jobActivity']): AppState['jobActivity'] {
   const retained: [string, JobActivity][] = [];
-  for (const { jobId, status } of jobs) {
+  for (const { jobId, status, attempt } of jobs) {
     if (jobId && status === 'Running' && Object.hasOwn(activity, jobId)) {
       const latest = activity[jobId];
-      if (latest) retained.push([jobId, latest]);
+      if (latest && (latest.attempt == null || attempt == null || jobCounter(attempt) === latest.attempt)) {
+        retained.push([jobId, latest]);
+      }
     }
   }
   return Object.fromEntries(retained);
@@ -340,6 +343,9 @@ function reduceSseEvent(
   }
 
   const jobId = typeof evtData.jobId === 'string' ? evtData.jobId : '';
+  const knownAttempt = jobId ? jobCounter(state.jobs.find(job => job.jobId === jobId)?.attempt) : undefined;
+  const eventAttempt = jobCounter(evtData.attempt);
+  if (eventAttempt != null && knownAttempt != null && eventAttempt < knownAttempt) return;
   const ownsJob = (id: unknown) => typeof id === 'string' && (
     state.messages.some((message) => message.jobIds?.includes(id)) ||
     ((!state.turnConversationId || state.turnConversationId === state.activeConversationId) &&
@@ -381,7 +387,7 @@ function reduceSseEvent(
       const activity: JobActivity = evt.event === 'error'
         ? { kind: 'error', observedAt }
         : { kind: evt.event === 'tool_call' ? 'calling' : evtData.success === false ? 'failed' : 'returned', toolName, observedAt };
-      set({ jobActivity: { ...current.jobActivity, [jobId]: activity } });
+      set({ jobActivity: { ...current.jobActivity, [jobId]: { ...activity, attempt: eventAttempt ?? knownAttempt } } });
       if (!Object.hasOwn(current.jobActivity, jobId) &&
           !current.jobs.some((job) => job.jobId === jobId && job.status === 'Running')) {
         refreshSessionJobs(get);
@@ -555,7 +561,7 @@ function reduceSseEvent(
       if (d.tool === jobLinksTool) {
         const links = parseJobLinks(d.tool, d.commandTaskId, d.stdout);
         if (!links || !state.isTurnRunning ||
-            state.messages.some((message) => message.jobIds?.includes(links.ids[0]!))) return;
+            state.messages.some((message) => message.jobBatchId === links.batchId)) return;
         const toolCalls = mergeJobLinks(state.toolCalls, links);
         if (toolCalls !== state.toolCalls) {
           set({ toolCalls });
@@ -1032,14 +1038,14 @@ function reduceSseEvent(
       const msg = d.message || d.error || '发生错误';
       const hadActiveTurn = get().isTurnRunning;
       const swarmProgress = endSwarmProgress(get().toolCalls.find((tool) => tool.swarmProgress)?.swarmProgress);
-      const jobIds = get().toolCalls.find((tool) => tool.jobIds)?.jobIds;
+      const jobLinks = get().toolCalls.find((tool) => tool.jobIds);
       set((s) => ({
         isTurnRunning: false,
         isThinkingStreaming: false,
         turnNotice: msg,
         turnConversationId: null,
         messages: (!s.turnConversationId || s.turnConversationId === s.activeConversationId) &&
-          (s.streamingContent || s.streamingThinking || swarmProgress || jobIds)
+          (s.streamingContent || s.streamingThinking || swarmProgress || jobLinks)
           ? [
               ...s.messages,
               {
@@ -1048,7 +1054,8 @@ function reduceSseEvent(
                 content: s.streamingContent,
                 thinkingContent: s.streamingThinking || null,
                 swarmProgress,
-                jobIds,
+                jobIds: jobLinks?.jobIds,
+                jobBatchId: jobLinks?.key,
               },
             ]
           : s.messages,
@@ -1072,16 +1079,17 @@ function reduceSseEvent(
       set((s) => {
         const nextMessages = [...s.messages];
         const swarmProgress = endSwarmProgress(s.toolCalls.find((tool) => tool.swarmProgress)?.swarmProgress);
-        const jobIds = s.toolCalls.find((tool) => tool.jobIds)?.jobIds;
+        const jobLinks = s.toolCalls.find((tool) => tool.jobIds);
         if ((!s.turnConversationId || s.turnConversationId === s.activeConversationId) &&
-            (s.streamingContent || s.streamingThinking || swarmProgress || jobIds)) {
+            (s.streamingContent || s.streamingThinking || swarmProgress || jobLinks)) {
           nextMessages.push({
             id: `assistant-${evt.id ?? Date.now()}`,
             role: 'assistant',
             content: s.streamingContent || (d.source === 'cancelled' ? '（已取消本回合）' : ''),
             thinkingContent: s.streamingThinking || null,
             swarmProgress,
-            jobIds,
+            jobIds: jobLinks?.jobIds,
+            jobBatchId: jobLinks?.key,
             truncated: s.streamingTruncated,
             createdUtc: new Date().toISOString(),
           });

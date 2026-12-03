@@ -83,7 +83,8 @@ public sealed class EfSessionStateStore(IJobDbContext db)
         }
 
         var latest = await db.ChatMessages
-            .Where(m => m.ConversationId == conversationId && (m.MessageType == null || m.MessageType == ""))
+            .Where(m => m.ConversationId == conversationId &&
+                (m.MessageType == null || m.MessageType == "" || m.MessageType == IvilsonChatMessage.UserChatType))
             .OrderByDescending(m => m.Created)
             .FirstOrDefaultAsync(ct)
             .ConfigureAwait(false);

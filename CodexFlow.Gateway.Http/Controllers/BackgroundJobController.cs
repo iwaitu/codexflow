@@ -224,15 +224,19 @@ namespace CodexFlow.Controllers
         /// <param name="jobId">作业标识。</param>
         /// <returns>返回重试是否已排队，或当前状态是否允许重试。</returns>
 
-        public async Task<IResult> RetryJob(string jobId)
+        public async Task<IResult> RetryJob(string jobId, JobRetryRequest? request = null)
         {
             var userId = CurrentUserId;
             if (string.IsNullOrWhiteSpace(userId)) return Unauthorized();
-            if (await LoadOwnedJobAsync(jobId, userId) is null) return NotFound();
+            var owned = await LoadOwnedJobAsync(jobId, userId);
+            if (owned is null) return NotFound();
 
             // The retry puts the reason the job failed in front of the worker and refuses a retry that cannot change the outcome: the
             // refusal says why, in words and as a code, instead of one sentence for every case.
-            var outcome = await _jobService.RetryJobDetailedAsync(jobId);
+            var outcome = request is null
+                ? await _jobService.RetryJobDetailedAsync(jobId)
+                : await _jobService.RetrySingleTaskAsync(jobId, request.Guidance, request.ExpectedAttempt ?? owned.Attempt,
+                    request.RequestId ?? Guid.NewGuid().ToString("N"));
             return outcome.Result switch
             {
                 BackgroundJobCommandResult.Success => Ok(new JobRetryResponse(true, outcome.FailureSummary)),
@@ -426,6 +430,8 @@ namespace CodexFlow.Controllers
         /// <summary>传递给后台作业执行器的 JSON 负载。</summary>
         public string? PayloadJson { get; set; }
     }
+
+    public sealed record JobRetryRequest(string? Guidance, int? ExpectedAttempt, string? RequestId);
 
     /// <summary>恢复作业的请求体契约</summary>
     public class ResumeJobRequest

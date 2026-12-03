@@ -86,8 +86,10 @@ public sealed class MainSessionJobOutcomeDispatcher(
         }
 
         // Failure recovery belongs to the plan's conversation. A matching worker thread would hide it there.
+        var payload = CodexFlow.Services.Background.WorkerProjectionHelpers.ParseJson(job.PayloadJson);
+        var singleTask = (bool?)payload?["singleTaskOnly"] == true;
         var conversationId = await outcomes.FindAnnouncementConversationAsync(
-            job.SessionId, userId, succeeded ? job.TaskId : null, ct).ConfigureAwait(false);
+            job.SessionId, userId, succeeded && !singleTask ? job.TaskId : null, ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(conversationId))
         {
             logger.LogInformation("Job {JobId}: session {SessionId} has no conversation to announce it in", jobId, job.SessionId);
@@ -111,6 +113,9 @@ public sealed class MainSessionJobOutcomeDispatcher(
                 TaskSuccess = succeeded,
                 TaskResultMessage = Fallback(job, succeeded),
                 Failure = succeeded ? null : JobFailureNotificationMeta.Read(meta),
+                OutcomeAttempt = job.Attempt,
+                ManualRetryCount = (payload?["failureHistory"] as JArray)?.Count ?? 0,
+                SingleTaskOnly = singleTask,
                 RetryCount = job.Attempt
             }
         };

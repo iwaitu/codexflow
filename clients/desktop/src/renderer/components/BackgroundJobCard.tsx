@@ -5,6 +5,8 @@ import type { BackgroundJob } from '../lib/apiClient';
 import { useI18n } from '../lib/i18n';
 import { useAppStore } from '../stores/useAppStore';
 import { JobActivity } from './JobActivity';
+import { candidateCheckLabel, JobRecovery } from './JobRecovery';
+import { currentCandidateCheck, hasCandidate, useJobRecoveryActions } from '../stores/jobRecoveryActions';
 
 const stateLabels = {
   WaitingUser: 'jobs.waiting',
@@ -44,10 +46,21 @@ export function BackgroundJobCard({ jobIds }: { jobIds: string[] }) {
     .filter(state => stateCounts.has(state))
     .map(state => entries.length === 1 ? t(stateLabels[state]) : `${stateCounts.get(state)} ${t(stateLabels[state])}`)
     .join(' · ');
+  const singleJob = entries.length === 1 ? entries[0]?.job : undefined;
+  const check = singleJob && currentCandidateCheck(singleJob);
+  const candidate = singleJob && hasCandidate(singleJob);
+  const action = useJobRecoveryActions(state => state[singleJob?.jobId ?? '']);
+  const checkStatus = action?.action === 'check' && action.attempt === Number(singleJob?.attempt) &&
+    (action.pending ? t('jobs.submitting') : action.error);
+  const failureSummary = singleJob?.status === 'Failed' && singleJob.failure?.code === 'provider_transport_failed'
+    ? t('jobs.modelRequestFailed') : summary;
+  const headerStatus = candidate
+    ? [t('jobs.originalBlocked'), checkStatus || (check && candidateCheckLabel(check, t))].filter(Boolean).join(' · ')
+    : failureSummary;
 
   return (
     <div data-testid="background-job-card" className="min-w-0 rounded-lg border border-slate-800 bg-slate-950/50 text-xs">
-      <div className="flex h-9 min-w-0 items-stretch">
+      <div className={`flex min-w-0 items-stretch ${candidate ? 'h-12' : 'h-9'}`}>
         <button
           type="button"
           aria-expanded={expanded}
@@ -56,15 +69,18 @@ export function BackgroundJobCard({ jobIds }: { jobIds: string[] }) {
           className="flex min-w-0 flex-1 items-center gap-2 rounded-l-lg px-2.5 text-left text-slate-200 hover:bg-slate-800/50 focus-visible:outline-indigo-400"
         >
           <Cpu aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
-          <span className="shrink-0 whitespace-nowrap font-medium">{t('jobs.cardTitle')}</span>
-          {entries.length === 1 && entries[0]?.job?.displayTitle && (
-            <span className="min-w-0 truncate text-slate-300" title={entries[0].job.displayTitle}>{entries[0].job.displayTitle}</span>
-          )}
-          <span aria-live="polite" aria-atomic="true" title={summary} className="ml-auto shrink-0 max-w-[55%] truncate text-slate-300">{summary}</span>
+          <span className={candidate ? 'flex min-w-0 flex-1 flex-col' : 'contents'}>
+            <span className={candidate ? 'min-w-0 truncate font-medium' : 'shrink-0 whitespace-nowrap font-medium'}>{t('jobs.cardTitle')}
+              {candidate && singleJob.displayTitle && <span className="ml-2 font-normal text-slate-300" title={singleJob.displayTitle}>{singleJob.displayTitle}</span>}
+            </span>
+            {!candidate && singleJob?.displayTitle && <span className="min-w-0 truncate text-slate-300" title={singleJob.displayTitle}>{singleJob.displayTitle}</span>}
+            <span aria-live="polite" aria-atomic="true" title={headerStatus} className={candidate ? 'truncate text-slate-300' : 'ml-auto shrink-0 max-w-[55%] truncate text-slate-300'}>{headerStatus}</span>
+          </span>
           {expanded
             ? <ChevronDown aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-slate-400" />
             : <ChevronRight aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-slate-400" />}
         </button>
+        {!expanded && singleJob && <JobRecovery job={singleJob} compact />}
         <button
           type="button"
           title={t('jobs.openPanel')}
@@ -89,6 +105,7 @@ export function BackgroundJobCard({ jobIds }: { jobIds: string[] }) {
                   </span>
                   <span className="shrink-0 text-slate-400">{t(stateLabels[state])}</span>
                 </div>
+                {job && <JobRecovery key={`${id}:${job.attempt}`} job={job} />}
                 {detail && (
                   <div className="space-y-1 break-words text-slate-300 [&_code]:font-mono [&_li]:ml-4 [&_ol]:list-decimal [&_ul]:list-disc">
                     <ReactMarkdown

@@ -5,6 +5,7 @@ import { parseSwarmOutput, readSwarmHistory, swarmToolName, type SwarmProgress }
 
 export interface UiMessage {
   jobIds?: string[];
+  jobBatchId?: string;
   swarmProgress?: SwarmProgress;
   id: string;
   role: 'user' | 'assistant' | 'system';
@@ -153,7 +154,7 @@ export function mergeSwarmProgress(tools: UiToolCall[], next: SwarmProgress): Ui
   }];
 }
 
-function recoverToolCalls(results: ToolResult[], outputs: ToolOutput[]): UiToolCall[] {
+function recoverToolCalls(results: ToolResult[], outputs: ToolOutput[], messages: UiMessage[]): UiToolCall[] {
   let toolCalls: UiToolCall[] = [];
   for (const r of results) {
     toolCalls.push({
@@ -171,7 +172,7 @@ function recoverToolCalls(results: ToolResult[], outputs: ToolOutput[]): UiToolC
   for (const o of outputs) {
     if (o.tool === jobLinksTool) {
       const links = parseJobLinks(o.tool, o.commandTaskId, o.stdout);
-      if (links) toolCalls = mergeJobLinks(toolCalls, links);
+      if (links && !messages.some(message => message.jobBatchId === links.batchId)) toolCalls = mergeJobLinks(toolCalls, links);
       continue;
     }
     const progress = parseSwarmOutput(o.tool, o.commandTaskId, o.stdout);
@@ -210,18 +211,22 @@ function recoverToolCalls(results: ToolResult[], outputs: ToolOutput[]): UiToolC
 
 export function toChatMessages(messages: readonly (Omit<UiMessage, 'role'> & { role: string; toolCallResult?: string | null })[]): UiMessage[] {
   return messages
-    .map((message): UiMessage => ({
-      id: message.id,
-      role: message.role === 'user' || message.role === 'assistant' ? message.role : 'system',
-      content: message.content,
-      thinkingContent: message.thinkingContent ?? null,
-      messageType: message.messageType ?? null,
-      notificationMeta: message.notificationMeta ?? null,
-      truncated: message.truncated,
-      createdUtc: message.createdUtc,
-      swarmProgress: message.role === 'assistant' ? readSwarmHistory(message.toolCallResult) : undefined,
-      jobIds: message.role === 'assistant' ? readJobLinks(message.toolCallResult) : undefined,
-    }))
+    .map((message): UiMessage => {
+      const links = message.role === 'assistant' ? readJobLinks(message.toolCallResult) : undefined;
+      return {
+        id: message.id,
+        role: message.role === 'user' || message.role === 'assistant' ? message.role : 'system',
+        content: message.content,
+        thinkingContent: message.thinkingContent ?? null,
+        messageType: message.messageType ?? null,
+        notificationMeta: message.notificationMeta ?? null,
+        truncated: message.truncated,
+        createdUtc: message.createdUtc,
+        swarmProgress: message.role === 'assistant' ? readSwarmHistory(message.toolCallResult) : undefined,
+        jobIds: links?.ids,
+        jobBatchId: links?.batchId,
+      };
+    })
     .filter((message) => message.role !== 'assistant' || Boolean(message.content || message.thinkingContent || message.swarmProgress || message.jobIds));
 }
 
@@ -260,6 +265,6 @@ export function buildRecoveredSessionState(snapshot: SessionSnapshot): {
     messages,
     pendingApprovals: (snapshot.pendingApprovals ?? []).map(normalizeApprovalFromRest),
     currentPlan: snapshot.currentPlan ?? null,
-    toolCalls: isTurnRunning ? recoverToolCalls(snapshot.activeToolResults ?? [], snapshot.activeToolOutputs ?? []) : [],
+    toolCalls: isTurnRunning ? recoverToolCalls(snapshot.activeToolResults ?? [], snapshot.activeToolOutputs ?? [], messages) : [],
   };
 }

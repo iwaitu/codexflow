@@ -4,6 +4,7 @@
 
 using CodexFlow.Core.Abstractions;
 using CodexFlow.Core.Models;
+using CodexFlow.Domain.Chat;
 using CodexFlow.Orchestration.Chat;
 using Microsoft.Data.Sqlite;
 
@@ -134,9 +135,10 @@ public sealed class SqliteSessionStateStore(SqliteConnectionFactory connections)
 
         command.CommandText = """
             SELECT Id, ToolCallResult FROM ChatMessages
-            WHERE ConversationId = $conversationId AND (MessageType IS NULL OR MessageType = '')
+            WHERE ConversationId = $conversationId AND (MessageType IS NULL OR MessageType = '' OR MessageType = $chatType)
             ORDER BY Created DESC LIMIT 1;
             """;
+        command.Parameters.AddWithValue("$chatType", IvilsonChatMessage.UserChatType);
         command.Parameters.AddWithValue("$conversationId", conversationId);
         string? messageId = null;
         string? previousEnvelope = null;

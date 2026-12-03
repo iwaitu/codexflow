@@ -667,7 +667,7 @@ public sealed class GatewaySessionWorkspaceController(
             var rawMessages = await chatService.GetConversationMessages(resolvedConvId).ConfigureAwait(false);
             foreach (var m in rawMessages)
             {
-                if (!string.IsNullOrWhiteSpace(m.MessageType))
+                if (m.IsNotification())
                 {
                     var (bounded, truncated) = ToolEventSanitizer.TruncateText(m.AiContent, MaxSnapshotMessageContentChars);
                     messages.Add(new SnapshotMessageDto(
@@ -683,7 +683,7 @@ public sealed class GatewaySessionWorkspaceController(
                     continue;
                 }
 
-                if (!string.IsNullOrEmpty(m.UserContent))
+                if (!string.IsNullOrEmpty(m.UserContent) && m.GetTaskBoundary() is null)
                 {
                     var (boundedUser, userTruncated) = ToolEventSanitizer.TruncateText(m.UserContent, MaxSnapshotMessageContentChars);
                     messages.Add(new SnapshotMessageDto(

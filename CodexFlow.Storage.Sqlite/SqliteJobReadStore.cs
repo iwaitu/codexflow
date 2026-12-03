@@ -14,8 +14,8 @@ public sealed class SqliteJobReadStore(SqliteConnectionFactory connections) : IJ
     private const string ViewSql = """
         SELECT j.JobId, j.SessionId, j.TaskId, j.JobType, j.RunnerId, j.Attempt, j.Status, j.UpdatedAtUtc,
             j.PayloadJson, j.ResultPayloadJson, j.ShortSummary, j.ErrorMessage, j.WaitingReason,
-            (SELECT c.ResumeToken FROM JobCheckpoints c WHERE c.JobId = j.JobId ORDER BY c.SequenceNumber DESC LIMIT 1),
-            (SELECT c.CurrentStep FROM JobCheckpoints c WHERE c.JobId = j.JobId ORDER BY c.SequenceNumber DESC LIMIT 1),
+            (SELECT c.ResumeToken FROM JobCheckpoints c WHERE c.JobId = j.JobId AND c.Attempt = j.Attempt ORDER BY c.SequenceNumber DESC LIMIT 1),
+            (SELECT c.CurrentStep FROM JobCheckpoints c WHERE c.JobId = j.JobId AND c.Attempt = j.Attempt ORDER BY c.SequenceNumber DESC LIMIT 1),
             j.LastEventSeq
         FROM BackgroundJobs j
         """;

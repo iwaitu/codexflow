@@ -49,6 +49,9 @@ internal sealed class TurnBackgroundJobs : IAsyncDisposable
     internal static void DetachWorkerExecution() => Current.Value = null;
 
     internal static Task RecordCreationAsync(string sessionId, string jobType, string jobId)
+        => RecordReferenceAsync(sessionId, jobType, jobId);
+
+    internal static Task RecordReferenceAsync(string sessionId, string jobType, string jobId)
         => Current.Value is { _closed: false } turn && turn._sessionId == sessionId &&
            WorkerJobTypes.IsWorkerJobType(jobType) && IsCanonicalId(jobId)
             ? turn.RecordAsync(jobId)

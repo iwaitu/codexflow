@@ -15,8 +15,8 @@ public sealed class EfJobReadStore(IJobDbContext db) : IJobReadStore
     private static readonly Expression<Func<BackgroundJob, JobViewSnapshot>> JobView = job => new JobViewSnapshot(
         job.JobId, job.SessionId, job.TaskId, job.JobType, job.RunnerId, job.Attempt, job.Status, job.UpdatedAtUtc,
         job.PayloadJson, job.ResultPayloadJson, job.ShortSummary, job.ErrorMessage, job.WaitingReason,
-        job.Checkpoints.OrderByDescending(c => c.SequenceNumber).Select(c => c.ResumeToken).FirstOrDefault(),
-        job.Checkpoints.OrderByDescending(c => c.SequenceNumber).Select(c => c.CurrentStep).FirstOrDefault(),
+        job.Checkpoints.Where(c => c.Attempt == job.Attempt).OrderByDescending(c => c.SequenceNumber).Select(c => c.ResumeToken).FirstOrDefault(),
+        job.Checkpoints.Where(c => c.Attempt == job.Attempt).OrderByDescending(c => c.SequenceNumber).Select(c => c.CurrentStep).FirstOrDefault(),
         job.LastEventSeq);
 
     private static readonly Expression<Func<BackgroundJob, ActivePlanJob>> PlanJob = job => new ActivePlanJob(

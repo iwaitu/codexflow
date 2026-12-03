@@ -32,6 +32,13 @@ export type PendingApprovalsResponse = {
   computerApprovals?: components['schemas']['ComputerApprovalRequestDto'][];
 };
 export type BackgroundJob = components['schemas']['BackgroundJobDto'];
+export type CandidateCheck = NonNullable<BackgroundJob['candidateCheck']>;
+
+export function jobCounter(value: unknown): number | undefined {
+  if (typeof value !== 'number' && !(typeof value === 'string' && /^\d+$/.test(value))) return undefined;
+  const n = Number(value);
+  return Number.isSafeInteger(n) && n >= 0 ? n : undefined;
+}
 export type WorkspaceFileEntry = components['schemas']['WorkspaceFileEntryDto'];
 export type WorkspaceDirectoryListing = components['schemas']['WorkspaceDirectoryListingDto'];
 export type WorkspaceFileContent = components['schemas']['WorkspaceFileContentDto'];
@@ -165,10 +172,12 @@ async function parseApiResponse<T>(response: Response, fallbackMessage: string):
   if (!response.ok) {
     const code =
       (typeof parsed?.code === 'string' && parsed.code) ||
+      (typeof parsed?.reasonCode === 'string' && parsed.reasonCode) ||
       (typeof parsed?.reason === 'string' && parsed.reason) ||
       `http_${response.status}`;
     const message =
       (typeof parsed?.message === 'string' && parsed.message) ||
+      (typeof parsed?.reason === 'string' && parsed.reason) ||
       rawText ||
       response.statusText ||
       `${fallbackMessage} (${response.status})`;
@@ -381,6 +390,12 @@ export const apiClient = {
     return requestJson<VerificationReceipt>(auth, 'POST', '/api/gateway/artifacts/verify', { sessionId, jobId });
   },
 
+  checkCandidate(auth: ApiAuthContext, body: {
+    sessionId: string; jobId: string; expectedAttempt: number; expectedCommit: string; expectedOperationId?: string;
+  }): Promise<CandidateCheck> {
+    return requestJson(auth, 'POST', '/api/gateway/artifacts/candidate-check', body);
+  },
+
   listFiles(auth: ApiAuthContext, sessionId: string, path = ''): Promise<WorkspaceDirectoryListing> {
     return requestJson<WorkspaceDirectoryListing>(
       auth,
@@ -413,12 +428,13 @@ export const apiClient = {
   retryJob(
     auth: ApiAuthContext,
     jobId: string,
+    body?: { expectedAttempt: number; requestId: string; guidance?: string },
   ): Promise<{ success: boolean; noOp?: boolean; failureSummary?: string | null }> {
     return requestJson<{ success: boolean; noOp?: boolean; failureSummary?: string | null }>(
       auth,
       'POST',
       `/api/jobs/${encodeURIComponent(jobId)}/retry`,
-      {},
+      body ?? {},
     );
   },
 

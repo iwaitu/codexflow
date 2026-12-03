@@ -1,9 +1,16 @@
+import { execFileSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite';
 import react from '@vitejs/plugin-react';
 
+const versionScript = resolve(__dirname, 'scripts/set-version.mjs');
+const projectVersion = execFileSync(process.execPath, [versionScript, '--print'], { encoding: 'utf8' }).trim();
+
 export default defineConfig({
   main: {
+    define: {
+      __CODEXFLOW_PROJECT_VERSION__: JSON.stringify(projectVersion),
+    },
     plugins: [externalizeDepsPlugin()],
     resolve: {
       alias: {

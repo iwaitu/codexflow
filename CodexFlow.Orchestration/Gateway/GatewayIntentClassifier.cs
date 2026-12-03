@@ -76,6 +76,9 @@ public static class GatewayIntentClassifier
     private static readonly Regex ApproveRx = R(
         @"批准|\bapprove_plan\b|\bapprove\b|\blgtm\b|同意(?=.{0,8}(?:计划|方案|plan))|通过(?=.{0,4}(?:计划|方案))");
 
+    private static readonly Regex ApprovalRequestPrefixRx = R(@"(?:请求|申请|提交)(?:给)?(?:桌面(?:端)?|用户|人工|控制面)?\s*$");
+    private static readonly Regex FormalPlanRequestRx = R(@"(?:创建|制定|生成|拟定)(?:一份|一个)?正式的?(?:开发|修复|实施)?计划");
+
     private static readonly Regex RejectRx = R(@"拒绝|驳回|否决|\breject_plan\b|\breject\b");
 
     private static readonly Regex RevokeRx = R(
@@ -357,7 +360,7 @@ public static class GatewayIntentClassifier
 
     private static GatewayIntentDecision Boundary(string text, string reasonCode)
     {
-        var readOnly = ContainsAny(text, ReadOnlyMarkers) && !ContainsAny(text, PlanningRequestMarkers);
+        var readOnly = ContainsAny(text, ReadOnlyMarkers) && !HasPlanningRequest(text);
         return new GatewayIntentDecision
         {
             Kind = readOnly ? GatewayIntentKind.ReadOnly : GatewayIntentKind.PlanOnly,
@@ -379,8 +382,11 @@ public static class GatewayIntentClassifier
             return false;
         }
 
-        return ContainsAny(text, ReadOnlyMarkers) || ContainsAny(text, PlanningRequestMarkers);
+        return ContainsAny(text, ReadOnlyMarkers) || HasPlanningRequest(text);
     }
+
+    private static bool HasPlanningRequest(string text)
+        => ContainsAny(text, PlanningRequestMarkers) || FormalPlanRequestRx.IsMatch(text);
 
     private static bool ContainsAny(string content, string[] markers)
     {
@@ -593,7 +599,8 @@ public static class GatewayIntentClassifier
             return new Hit(kind, pos, HitState.Conditional, tool);
         }
 
-        if (IsDeferredByOrder(kind, m, before, firstThen))
+        if ((kind == HitKind.Approve && ApprovalRequestPrefixRx.IsMatch(before)) ||
+            IsDeferredByOrder(kind, m, before, firstThen))
         {
             return new Hit(kind, pos, HitState.Deferred, tool);
         }

@@ -64,6 +64,11 @@ public sealed class LocalExecutionService : IIsolatedExecutionService, IDisposab
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(options);
         ct.ThrowIfCancellationRequested();
+        if (options.CandidateSourceOnly)
+        {
+            return new IsolatedSessionOpenResult(ExecutionDecision.Deny(ExecutionReasonCodes.UnsupportedIsolation,
+                "Candidate checks require an offline container."), null);
+        }
 
         if (!SupportsNetworkMode(context.Network.Mode))
         {
@@ -304,11 +309,12 @@ public sealed class LocalExecutionService : IIsolatedExecutionService, IDisposab
             {
                 Directory.CreateDirectory(target);
             }
-            else if (entry.EntryType == TarEntryType.RegularFile && entry.DataStream is not null)
+            else if (entry.EntryType == TarEntryType.RegularFile)
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                 using var outStream = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                entry.DataStream.CopyTo(outStream);
+                // TarReader exposes a null stream for an empty regular file.
+                entry.DataStream?.CopyTo(outStream);
             }
         }
     }

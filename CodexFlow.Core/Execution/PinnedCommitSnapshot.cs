@@ -26,6 +26,9 @@ public static class PinnedCommitSnapshotBuilder
     public static bool IsFullCommitId(string? value) => !string.IsNullOrEmpty(value) && FullSha.IsMatch(value);
 
     public static WorkspaceSnapshot Build(string repositoryPath, string commitId, string tarPath, ExecutionResourceLimits limits, string gitExecutable = "git")
+        => Build(repositoryPath, commitId, tarPath, limits, gitExecutable, candidateSourceOnly: false);
+
+    internal static WorkspaceSnapshot Build(string repositoryPath, string commitId, string tarPath, ExecutionResourceLimits limits, string gitExecutable, bool candidateSourceOnly)
     {
         ArgumentNullException.ThrowIfNull(repositoryPath);
         ArgumentNullException.ThrowIfNull(commitId);
@@ -58,6 +61,8 @@ public static class PinnedCommitSnapshotBuilder
             throw new WorkspaceSnapshotException(ExecutionReasonCodes.WorkspaceTooLarge, "commit exceeds staging file quota");
         }
 
+        // This opt-in snapshot is only for a candidate check. Omitted blobs must never be requested from Git.
+        if (candidateSourceOnly) entries.RemoveAll(entry => ExcludedFromCandidate(entry.Path));
         foreach (var e in entries)
         {
             if (e.Mode is not ("100644" or "100755") || e.Type != "blob")
@@ -114,6 +119,23 @@ public static class PinnedCommitSnapshotBuilder
     }
 
     private sealed record TreeEntry(string Mode, string Type, string Oid, string Path);
+
+    private static bool ExcludedFromCandidate(string path)
+    {
+        if (WorkspacePath.IsProtected(path)) return true;
+        foreach (var segment in path.Split('/'))
+        {
+            var name = segment.ToLowerInvariant();
+            if (WorkspaceSnapshotBuilder.IsExcludedFileName(name) ||
+                name is ".netrc" or ".ssh" or ".aws" or ".azure" or ".gnupg" or ".kube" or ".git-credentials" or
+                "test-env.js" or "id_rsa" or "id_ed25519" or "id_ecdsa" or "id_dsa" or "credentials" or
+                "credentials.json" or "secrets.json" or "token.json" or "tokens.json" or "access_token" or "refresh_token" ||
+                name.StartsWith(".env.", StringComparison.Ordinal) || name.EndsWith(".env", StringComparison.Ordinal) ||
+                Path.GetExtension(name) is ".key" or ".pem" or ".pfx" or ".p12" or ".jks" or ".keystore" or ".token")
+                return true;
+        }
+        return false;
+    }
 
     private static List<TreeEntry> ListTree(string git, string repo, string commit)
     {

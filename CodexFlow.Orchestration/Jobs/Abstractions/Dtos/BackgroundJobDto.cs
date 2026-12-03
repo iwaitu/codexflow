@@ -4,6 +4,12 @@
 
 namespace CodexFlow.Application.Jobs.Dtos
 {
+    public sealed record WorkerA2aPartDto(string Text);
+    public sealed record WorkerA2aMessageDto(string MessageId, string Role, string ContextId, string TaskId, WorkerA2aPartDto[] Parts);
+    public sealed record WorkerA2aStatusDto(string State, WorkerA2aMessageDto? Message);
+    public sealed record WorkerA2aArtifactDto(string ArtifactId, string Name, WorkerA2aPartDto[] Parts);
+    public sealed record WorkerA2aTaskDto(string Id, string ContextId, WorkerA2aStatusDto Status, string[] ReferenceTaskIds, WorkerA2aArtifactDto[] Artifacts);
+
     /// <summary>
     /// 单条验证证据。
     /// </summary>
@@ -92,6 +98,12 @@ namespace CodexFlow.Application.Jobs.Dtos
     /// </summary>
     public class BackgroundJobDto
     {
+        public int Attempt { get; set; }
+        public int ManualRetryCount { get; set; }
+        public int MaxManualRetries { get; set; }
+        public WorkerA2aTaskDto? A2aTask { get; set; }
+        public string? CandidateCommit { get; set; }
+        public CodexFlow.Contracts.CandidateCheckReceipt? CandidateCheck { get; set; }
         /// <summary>作业标识。</summary>
         public string JobId { get; set; } = string.Empty;
         /// <summary>所属会话标识。</summary>

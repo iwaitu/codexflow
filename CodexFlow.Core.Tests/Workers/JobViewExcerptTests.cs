@@ -59,6 +59,44 @@ public class JobViewExcerptTests
         Assert.Null(view.ResultExcerpt);
     }
 
+    [Theory]
+    [InlineData(BackgroundJobStatus.Queued, "TASK_STATE_SUBMITTED")]
+    [InlineData(BackgroundJobStatus.Running, "TASK_STATE_WORKING")]
+    [InlineData(BackgroundJobStatus.WaitingUser, "TASK_STATE_INPUT_REQUIRED")]
+    [InlineData(BackgroundJobStatus.Completed, "TASK_STATE_COMPLETED")]
+    [InlineData(BackgroundJobStatus.Failed, "TASK_STATE_FAILED")]
+    [InlineData(BackgroundJobStatus.Cancelled, "TASK_STATE_CANCELED")]
+    [InlineData(BackgroundJobStatus.FailedRecoveryNeeded, "TASK_STATE_FAILED")]
+    public async Task WorkerA2aIdentityAndBudgetAreRecoveredFromTheStoredAttempt(BackgroundJobStatus status, string state)
+    {
+        var row = Snapshot("ExploreWorker", """{"failureHistory":[{"requestId":"one"}]}""",
+            """{"result":"old result","recoveryNeeded":true}""") with
+        {
+            Attempt = 4, StatusCode = status, ShortSummary = "prior attempt summary"
+        };
+        var views = Service(row);
+        var list = Assert.Single(await views.GetSessionJobsAsync("session"));
+        var detail = await views.GetViewAsync("job");
+        foreach (var view in new[] { list, detail! })
+        {
+            Assert.Equal(4, view.Attempt);
+            Assert.Equal(1, view.ManualRetryCount);
+            Assert.Equal(3, view.MaxManualRetries);
+            var task = view.A2aTask!;
+            Assert.Equal("job:attempt:4", task.Id);
+            Assert.Equal("session", task.ContextId);
+            Assert.Equal("job:attempt:3", Assert.Single(task.ReferenceTaskIds));
+            Assert.Equal(state, task.Status.State);
+            if (status is BackgroundJobStatus.Queued or BackgroundJobStatus.Running)
+            {
+                Assert.False(view.RecoveryNeeded);
+                Assert.DoesNotContain("prior attempt", view.Summary);
+                Assert.Empty(task.Artifacts);
+                Assert.DoesNotContain("old result", Assert.Single(task.Status.Message!.Parts).Text);
+            }
+        }
+    }
+
     private static JobViewSnapshot Snapshot(string type, string payload, string result) => new(
         "job", "session", "task", type, null, 0, BackgroundJobStatus.Completed, DateTime.UtcNow,
         payload, result, null, null, null, null, null, 1);
