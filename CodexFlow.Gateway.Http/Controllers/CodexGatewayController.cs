@@ -731,7 +731,7 @@ public class CodexGatewayController : GatewayEndpointHandler
                     ["thinkingContent"] = normalizedThinking
                 };
                 if (swarmHistory is not null) assistant["toolCallResult"] = swarmHistory;
-                result.Add(assistant);
+                result.Add((JsonNode)assistant);
             }
         }
 
