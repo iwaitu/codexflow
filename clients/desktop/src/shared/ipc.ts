@@ -119,6 +119,7 @@ export interface UpdateExecutionSettingsPayload {
 }
 
 export interface ModelSettingsResult {
+  authMode?: 'ApiKey' | 'ChatGPT';
   apiUrl: string | null;
   apiMode: string | null;
   model: string | null;
@@ -133,6 +134,7 @@ export interface ModelSettingsResult {
 }
 
 export interface UpdateModelSettingsPayload {
+  authMode?: 'ApiKey' | 'ChatGPT';
   apiUrl?: string;
   apiMode?: string;
   model?: string;
@@ -144,6 +146,15 @@ export interface UpdateModelSettingsPayload {
 }
 
 export type PersistedPermissionRule = components['schemas']['PersistedPermissionRule'];
+
+export interface ChatGptConnectionState {
+  activeAccountId: string | null;
+  signingIn: boolean;
+  error: string | null;
+  accounts: Array<{ id: string; label: string; connected: boolean; planEnabled: boolean }>;
+}
+export interface ModelChoice { id: string; label: string }
+export type ChatGptAction = 'status' | 'login' | 'cancel' | 'logout' | 'select';
 
 export interface PermissionRuleListResult {
   count: number;
@@ -457,6 +468,7 @@ export interface DesktopBridge {
   submitPlanChatAction(payload: PlanChatControlPayload): Promise<ControlPlaneCallResult<PlanChatAcceptedResult>>;
   updateExecutionSettings(payload: UpdateExecutionSettingsPayload): Promise<ControlPlaneCallResult<ExecutionSettingsResult>>;
   updateModelSettings(payload: UpdateModelSettingsPayload): Promise<ControlPlaneCallResult<ModelSettingsResult>>;
+  chatGptConnection(action: ChatGptAction, accountId?: string): Promise<ControlPlaneCallResult<ChatGptConnectionState>>;
   updateBrowserSettings(payload: UpdateBrowserSettingsRequest): Promise<ControlPlaneCallResult<BrowserSettingsDto>>;
   closeBrowserSession(sessionId: string): Promise<ControlPlaneCallResult<BrowserSessionCloseResponse>>;
   startBrowserTakeover(sessionId: string, reason?: string): Promise<ControlPlaneCallResult<BrowserTakeoverResponse>>;
@@ -561,6 +573,7 @@ export const IPC_CHANNELS = {
   submitPlanChatAction: 'codexflow:submit-plan-chat-action',
   updateExecutionSettings: 'codexflow:update-execution-settings',
   updateModelSettings: 'codexflow:update-model-settings',
+  chatGptConnection: 'codexflow:chatgpt-connection',
   updateBrowserSettings: 'codexflow:update-browser-settings',
   closeBrowserSession: 'codexflow:close-browser-session',
   startBrowserTakeover: 'codexflow:start-browser-takeover',

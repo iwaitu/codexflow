@@ -58,6 +58,7 @@ const api: DesktopBridge = {
     ipcRenderer.invoke(IPC_CHANNELS.updateExecutionSettings, payload),
   updateModelSettings: (payload: UpdateModelSettingsPayload) =>
     ipcRenderer.invoke(IPC_CHANNELS.updateModelSettings, payload),
+  chatGptConnection: (action, accountId) => ipcRenderer.invoke(IPC_CHANNELS.chatGptConnection, action, accountId),
   updateBrowserSettings: (payload: UpdateBrowserSettingsRequest) =>
     ipcRenderer.invoke(IPC_CHANNELS.updateBrowserSettings, payload),
   closeBrowserSession: (sessionId: string) =>

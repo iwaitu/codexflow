@@ -19,7 +19,8 @@ public sealed record ModelSettingsView(
     string? ApiKeyLast4,
     bool SupportsMultimodal = false,
     string? MultimodalProbeStatus = null,
-    string? MultimodalProbeMessage = null);
+    string? MultimodalProbeMessage = null,
+    string AuthMode = "ApiKey");
 
 /// <summary>A change to the model settings. A <see langword="null"/> field is left as it is; the key can only be written.</summary>
 public sealed record ModelSettingsUpdate(
@@ -32,7 +33,8 @@ public sealed record ModelSettingsUpdate(
     string? ApiKey = null,
     bool? SupportsMultimodal = null,
     string? MultimodalProbeStatus = null,
-    string? MultimodalProbeMessage = null);
+    string? MultimodalProbeMessage = null,
+    string? AuthMode = null);
 
 /// <summary>Internal credentials snapshot used exclusively by server-side capability probes.</summary>
 public sealed record ModelProbeCredentials(
@@ -93,7 +95,8 @@ public sealed class ModelSettingsService : IModelSettingsService
             return false;
         }
 
-        return configuration.GetValue<bool>($"{SectionName}:SupportsMultimodal");
+        var chatGpt = string.Equals(configuration[$"{SectionName}:AuthMode"], "ChatGPT", StringComparison.OrdinalIgnoreCase);
+        return configuration.GetValue<bool>($"{SectionName}:{(chatGpt ? "ChatGPTSupportsMultimodal" : "SupportsMultimodal")}");
     }
 
     public ModelSettingsView Update(ModelSettingsUpdate update)
@@ -107,12 +110,14 @@ public sealed class ModelSettingsService : IModelSettingsService
 
             Set(section, "ApiUrl", update.EndpointTemplate);
             Set(section, "ApiMode", update.ApiMode);
-            Set(section, "Model", update.Model);
+            Set(section, "AuthMode", update.AuthMode);
+            var chatGpt = string.Equals(section["AuthMode"]?.ToString(), "ChatGPT", StringComparison.OrdinalIgnoreCase);
+            Set(section, chatGpt ? "ChatGPTModel" : "Model", update.Model);
             Set(section, "MaxTokensLength", update.MaxTokensLength);
             Set(section, "Temperature", update.Temperature);
             Set(section, "TopP", update.TopP);
             Set(section, "ApiKey", update.ApiKey);
-            Set(section, "SupportsMultimodal", update.SupportsMultimodal);
+            Set(section, chatGpt ? "ChatGPTSupportsMultimodal" : "SupportsMultimodal", update.SupportsMultimodal);
             Set(section, "MultimodalProbeStatus", update.MultimodalProbeStatus);
             Set(section, "MultimodalProbeMessage", update.MultimodalProbeMessage);
 
@@ -123,6 +128,8 @@ public sealed class ModelSettingsService : IModelSettingsService
 
     private static void Validate(ModelSettingsUpdate update)
     {
+        if (update.AuthMode is not null && update.AuthMode is not ("ApiKey" or "ChatGPT"))
+            throw new ArgumentException("AuthMode must be ApiKey or ChatGPT.", nameof(update));
         if (update.EndpointTemplate is not null)
         {
             // The URL may carry a "{1}" placeholder for the endpoint name.
@@ -178,17 +185,19 @@ public sealed class ModelSettingsService : IModelSettingsService
     private static ModelSettingsView ToView(JObject section)
     {
         var key = section["ApiKey"]?.ToString();
+        var chatGpt = string.Equals(section["AuthMode"]?.ToString(), "ChatGPT", StringComparison.OrdinalIgnoreCase);
         return new ModelSettingsView(
             EndpointTemplate: section["ApiUrl"]?.ToString(),
             ApiMode: section["ApiMode"]?.ToString(),
-            Model: section["Model"]?.ToString(),
+            Model: section[chatGpt ? "ChatGPTModel" : "Model"]?.ToString(),
             MaxTokensLength: section["MaxTokensLength"]?.Type == JTokenType.Null ? null : (int?)section["MaxTokensLength"],
             Temperature: section["Temperature"]?.Type == JTokenType.Null ? null : (float?)section["Temperature"],
             TopP: section["TopP"]?.Type == JTokenType.Null ? null : (float?)section["TopP"],
             ApiKeySet: !string.IsNullOrEmpty(key),
             ApiKeyLast4: string.IsNullOrEmpty(key) ? null : (key.Length <= 4 ? new string('*', key.Length) : key[^4..]),
-            SupportsMultimodal: section["SupportsMultimodal"]?.Type == JTokenType.Boolean && (bool)section["SupportsMultimodal"]!,
+            SupportsMultimodal: section[chatGpt ? "ChatGPTSupportsMultimodal" : "SupportsMultimodal"]?.Value<bool>() == true,
             MultimodalProbeStatus: section["MultimodalProbeStatus"]?.ToString(),
-            MultimodalProbeMessage: section["MultimodalProbeMessage"]?.ToString());
+            MultimodalProbeMessage: section["MultimodalProbeMessage"]?.ToString(),
+            AuthMode: section["AuthMode"]?.ToString() ?? "ApiKey");
     }
 }

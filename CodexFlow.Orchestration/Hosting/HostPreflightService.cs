@@ -31,7 +31,8 @@ public interface IHostPreflightService
 public sealed class HostPreflightService(
     IConfiguration configuration,
     Func<ExecutionBackend, CancellationToken, Task<HostPreflightStatus>>? customProbe = null,
-    HttpMessageHandler? httpHandler = null) : IHostPreflightService
+    HttpMessageHandler? httpHandler = null,
+    CodexFlow.Core.Services.ChatGptConnectionService? chatGptConnection = null) : IHostPreflightService
 {
     private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(10);
     private readonly Lock _stateLock = new();
@@ -100,10 +101,17 @@ public sealed class HostPreflightService(
             !string.IsNullOrWhiteSpace(modelSection["ApiUrl"]) &&
             !string.IsNullOrWhiteSpace(modelSection["ApiKey"]) &&
             !string.IsNullOrWhiteSpace(modelSection["Model"]);
+        var chatGpt = string.Equals(modelSection["AuthMode"], "ChatGPT", StringComparison.OrdinalIgnoreCase);
+        if (chatGpt)
+        {
+            var status = chatGptConnection?.Status();
+            modelConfigured = status?.Accounts.Any(a => a.Id == status.ActiveAccountId && a.Connected && a.PlanEnabled) == true
+                && !string.IsNullOrWhiteSpace(modelSection["ChatGPTModel"]);
+        }
         var apiMode = modelSection["ApiMode"];
         var supportsModelReachabilityProbe =
-            string.IsNullOrWhiteSpace(apiMode) ||
-            string.Equals(apiMode.Trim(), "ChatCompletions", StringComparison.OrdinalIgnoreCase);
+            !chatGpt && (string.IsNullOrWhiteSpace(apiMode) ||
+            string.Equals(apiMode.Trim(), "ChatCompletions", StringComparison.OrdinalIgnoreCase));
 
         // Pass the effective runtime backend to HostPreflight.RunAsync so runtime clamp overrides
         // (e.g. Docker fallback to Local) are reflected accurately in preflight issues.

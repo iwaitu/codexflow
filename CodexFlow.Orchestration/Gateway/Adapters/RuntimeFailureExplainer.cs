@@ -38,9 +38,26 @@ public static class RuntimeFailureExplainer
             what = $"这一轮累积的内容超过了模型的上下文窗口{(window is { } w ? $"（{w} tokens）" : string.Empty)}，旧的工具结果压缩之后仍然放不下。" +
                    "这不是网络或密钥问题，直接重试大概率还会失败。建议：把请求拆小、缩小要读的文件或目录范围，或者新开一个会话再试。";
         }
+        else if (cause.Contains("subscription_sharing_usage_limit_exceeded", StringComparison.Ordinal))
+        {
+            what = "当前应用的 ChatGPT 订阅可用额度已达到限制。请到 ChatGPT 设置 → 用量查看额度和应用限制，稍后再试。";
+        }
+        else if (cause.Contains("subscription_sharing_user_not_eligible", StringComparison.Ordinal))
+        {
+            what = "当前 ChatGPT 账号或工作区无法授权此应用使用订阅额度。请检查账号与工作区设置，或在模型设置中选择其他连接。";
+        }
+        else if (cause.Contains("subscription_sharing_usage_unavailable", StringComparison.Ordinal))
+        {
+            what = "暂时无法确认 ChatGPT 订阅额度，请稍后重试。";
+        }
+        else if (cause.Contains("请先登录 ChatGPT", StringComparison.Ordinal) || cause.Contains("请重新登录 ChatGPT", StringComparison.Ordinal) ||
+                 cause.Contains("ChatGPT 订阅授权已撤销", StringComparison.Ordinal))
+        {
+            what = "ChatGPT 连接已失效或缺少订阅授权，请在模型设置中重新登录并授权。";
+        }
         else if (Unauthorized.IsMatch(cause))
         {
-            what = "模型接口拒绝了这次请求（鉴权失败）。请检查模型密钥（VllmAgent:ApiKey）是否正确、是否已过期。";
+            what = "模型接口拒绝了这次请求（鉴权失败）。请在模型设置中检查连接：ChatGPT 订阅需要重新登录授权，API Key 连接需要检查密钥是否正确、是否已过期。";
         }
         else if (RateLimited.IsMatch(cause))
         {

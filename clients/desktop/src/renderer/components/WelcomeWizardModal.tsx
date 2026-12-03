@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { ChatGptConnectionPanel } from './ChatGptConnectionPanel';
 import * as Dialog from '@radix-ui/react-dialog';
 import { CheckCircle2, Link2, ShieldAlert, Wrench, X } from 'lucide-react';
 import type { EnvironmentReport, ExecutionBackendKind, ExecutionPermissionModeKind } from '@shared/ipc';
@@ -100,7 +101,7 @@ export const WelcomeWizardModal: React.FC<WelcomeWizardModalProps> = ({
     setError(null);
     setConfirmRiskOpen(false);
     try {
-      if (parsed.hasAnyChange) {
+      if (parsed.hasAnyChange && modelSettings?.authMode !== 'ChatGPT') {
         const modelRes = await window.codexflow.updateModelSettings(parsed.payload);
         if (!modelRes.ok) {
           setError(modelRes.errorMessage || '保存模型设置失败。');
@@ -311,7 +312,11 @@ export const WelcomeWizardModal: React.FC<WelcomeWizardModalProps> = ({
                 </div>
               </div>
 
+              <ChatGptConnectionPanel authMode={modelSettings?.authMode ?? 'ApiKey'}
+                disabled={!controlPlaneAvailable} onUpdated={onSaved} />
+              {modelSettings?.authMode === 'ChatGPT' && <p className="text-sky-300">已选择 ChatGPT 订阅，保存后可在输入框底部切换模型。</p>}
               <div className="grid grid-cols-2 gap-3">
+                <fieldset disabled={modelSettings?.authMode === 'ChatGPT'} className="contents">
                 <label className="col-span-2 block">
                   <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
                     <span className="text-slate-300">模型接口地址 (ApiUrl)</span>
@@ -401,6 +406,7 @@ export const WelcomeWizardModal: React.FC<WelcomeWizardModalProps> = ({
                   </span>
                 </label>
 
+                </fieldset>
                 <label className="block">
                   <span className="mb-1 block text-slate-300">执行后端</span>
                   <select

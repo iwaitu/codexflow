@@ -6,6 +6,7 @@ import { AboutModal } from './components/AboutModal';
 import { ChatView } from './components/ChatView';
 import { CommandPaletteModal, type CommandPaletteItem } from './components/CommandPaletteModal';
 import { Composer, type WorkspaceAttachmentRequest } from './components/Composer';
+import { ComposerModelPicker } from './components/ComposerModelPicker';
 import { ConversationOverview } from './components/ConversationOverview';
 import { PlanApprovalCard, planApprovalIdentity } from './components/PlanApprovalCard';
 import { SettingsModal, type SettingsTabKind } from './components/SettingsModal';
@@ -214,7 +215,23 @@ export const App: React.FC = () => {
     queryKey: ['model-settings', instanceKey, auth?.baseUrl],
     queryFn: () => apiClient.getModelSettings(auth!),
     enabled: Boolean(auth),
+    refetchInterval: 15_000,
   });
+
+  const modelCatalogQuery = useQuery({
+    queryKey: ['model-catalog', instanceKey, auth?.baseUrl, modelSettingsQuery.data?.authMode],
+    queryFn: () => apiClient.getModelCatalog(auth!),
+    enabled: Boolean(auth && modelSettingsQuery.data?.model),
+    retry: false,
+    staleTime: 60_000,
+  });
+
+  const changeComposerModel = async (model: string) => {
+    const result = await window.codexflow.updateModelSettings({ model });
+    if (!result.ok) throw new Error(result.errorMessage ?? '模型切换失败。');
+    await queryClient.invalidateQueries({ queryKey: ['model-settings'] });
+    await queryClient.invalidateQueries({ queryKey: ['system-status'] });
+  };
 
   const browserSettingsQuery = useQuery({
     queryKey: ['browser-settings', instanceKey, auth?.baseUrl],
@@ -442,6 +459,7 @@ export const App: React.FC = () => {
   }, [auth, instanceKey, activeSessionId, activeConversationId, isTurnRunning, queryClient]);
 
   const refreshMetadata = () => {
+    void queryClient.invalidateQueries({ queryKey: ['model-catalog'] });
     void queryClient.invalidateQueries({ queryKey: ['system-status'] });
     void queryClient.invalidateQueries({ queryKey: ['execution-settings'] });
     void queryClient.invalidateQueries({ queryKey: ['model-settings'] });
@@ -1586,6 +1604,11 @@ export const App: React.FC = () => {
                     planModeActive={planModeActive}
                     controlPlaneAvailable={controlPlaneAvailable}
                     isComputerActive={computerActive}
+                    modelPicker={<ComposerModelPicker model={modelSettingsQuery.data?.model}
+                      models={modelCatalogQuery.data ?? []} disabled={!auth || !controlPlaneAvailable || isTurnRunning}
+                      loading={modelCatalogQuery.isFetching}
+                      error={modelCatalogQuery.isError ? '无法获取模型列表，请检查连接后刷新。' : undefined}
+                      onChange={changeComposerModel} onRefresh={() => void modelCatalogQuery.refetch()} />}
                     onSend={handleSend}
                     onCancel={handleCancel}
                     onEmergencyStop={() => handleEmergencyStopComputer('composer_shortcut')}

@@ -51,17 +51,23 @@ public static class OrchestrationServiceCollectionExtensions
     private static IChatClient BuildVllmChatClient(IServiceProvider sp, IConfigurationSection vllmConfig)
     {
         var isDevelopment = sp.GetService<IHostEnvironment>()?.IsDevelopment() == true;
+        var chatGpt = string.Equals(vllmConfig["AuthMode"], "ChatGPT", StringComparison.OrdinalIgnoreCase);
+        HttpMessageHandler transport = new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(10), AllowAutoRedirect = !chatGpt
+        };
+        if (chatGpt) transport = new ChatGptPlanHttpHandler(sp.GetRequiredService<ChatGptConnectionService>(), transport);
         var vllmHttpClient = new HttpClient(new VllmWireLoggingHandler(
             sp.GetRequiredService<ILogger<VllmWireLoggingHandler>>(),
             isDevelopment && vllmConfig.GetValue<bool>("WireLogToolPayloads"))
         {
-            InnerHandler = new QreModelHttpErrorCaptureHandler(new SocketsHttpHandler
-            {
-                PooledConnectionLifetime = TimeSpan.FromMinutes(10)
-            })
+            InnerHandler = new QreModelHttpErrorCaptureHandler(transport)
         });
 
-        var rawClient = VllmChatClientFactory.Create(vllmConfig, vllmHttpClient);
+        var rawClient = chatGpt
+            ? new VllmOpenAiGptClient(ChatGptConnectionService.Resource + "/responses", "oauth-managed",
+                vllmConfig["ChatGPTModel"] ?? throw new InvalidOperationException("Select a ChatGPT model in settings."), vllmHttpClient, VllmApiMode.Responses)
+            : VllmChatClientFactory.Create(vllmConfig, vllmHttpClient);
 
         var configuredTemperature = vllmConfig.GetValue<float?>("Temperature");
         var configuredTopP = vllmConfig.GetValue<float?>("TopP");
@@ -72,7 +78,7 @@ public static class OrchestrationServiceCollectionExtensions
             configuredTopP,
             sp.GetRequiredService<ILogger<ConfiguredSamplingChatClient>>(),
             // true = never send temperature/top_p (models that deprecate them); unset = send, and stop after the model refuses once.
-            vllmConfig.GetValue<bool?>("OmitSamplingParameters"),
+            chatGpt ? true : vllmConfig.GetValue<bool?>("OmitSamplingParameters"),
             // The model's window in tokens. Set: a request that would not fit is shrunk before it is sent. Unset: the window is learned from
             // the provider's first "maximum context length" refusal, which is then also answered by shrinking and sending once more.
             vllmConfig.GetValue<int?>("ContextWindowTokens"));

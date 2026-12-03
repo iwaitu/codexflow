@@ -36,7 +36,8 @@ public sealed record ModelSettingsDto(
     string? ApiKeyLast4,
     bool SupportsMultimodal = false,
     string? MultimodalProbeStatus = null,
-    string? MultimodalProbeMessage = null);
+    string? MultimodalProbeMessage = null,
+    string AuthMode = "ApiKey");
 
 public sealed record UpdateModelSettingsRequest(
     string? ApiUrl = null,
@@ -46,7 +47,10 @@ public sealed record UpdateModelSettingsRequest(
     float? Temperature = null,
     float? TopP = null,
     string? ApiKey = null,
-    bool? SupportsMultimodal = null);
+    bool? SupportsMultimodal = null,
+    string? AuthMode = null);
+
+public sealed record ChatGptAccountRequest(string? AccountId = null);
 
 public sealed record PermissionRuleListResponse(
     int Count,
@@ -96,8 +100,39 @@ public sealed class ExecutionSettingsController(
     IHostPreflightService? preflightService = null,
     IConfiguration? configuration = null,
     ContextCompressionTriggerOptions? contextCompressionTriggerOptions = null,
-    IMultimodalCapabilityProbe? multimodalProbe = null) : GatewayEndpointHandler
+    IMultimodalCapabilityProbe? multimodalProbe = null,
+    ChatGptConnectionService? chatGptConnection = null) : GatewayEndpointHandler
 {
+    public IResult GetChatGptConnection() => chatGptConnection is null
+        ? StatusCode(503, new SettingsErrorDto("chatgpt_unavailable", "ChatGPT sign-in requires the local host."))
+        : Ok(chatGptConnection.Status());
+
+    public async Task<IResult> ChatGptAction(string action, ChatGptAccountRequest request, CancellationToken ct)
+    {
+        if (!ControlPlaneAuthConstants.IsControlPlanePrincipal(User, controlPlane)) return Forbid();
+        if (chatGptConnection is null) return GetChatGptConnection();
+        try
+        {
+            if (action == "login") return Ok(chatGptConnection.BeginLogin(request.AccountId));
+            if (action == "cancel") chatGptConnection.CancelLogin();
+            else if (action == "logout") await chatGptConnection.SignOutAsync(ct).ConfigureAwait(false);
+            else if (action == "select") await chatGptConnection.SelectAccountAsync(
+                request.AccountId ?? throw new ArgumentException("AccountId is required."), ct).ConfigureAwait(false);
+            return Ok(chatGptConnection.Status());
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or HttpRequestException)
+        {
+            return BadRequest(new SettingsErrorDto("chatgpt_connection_failed", "ChatGPT 连接操作失败，请检查网络或重新登录。"));
+        }
+    }
+
+    public async Task<IResult> GetModelCatalog(CancellationToken ct)
+    {
+        if (chatGptConnection is null) return GetChatGptConnection();
+        try { return Ok(await chatGptConnection.ListModelsAsync(ct).ConfigureAwait(false)); }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or HttpRequestException)
+        { return StatusCode(502, new SettingsErrorDto("model_catalog_unavailable", "无法获取模型列表，请检查连接或重新登录。")); }
+    }
 
     public IResult GetExecutionSettings()
     {
@@ -228,6 +263,15 @@ public sealed class ExecutionSettingsController(
 
         try
         {
+            var authMode = request.AuthMode ?? modelSettingsService.Read().AuthMode;
+            if (authMode == "ChatGPT")
+            {
+                if (chatGptConnection is null) return GetChatGptConnection();
+                var choices = await chatGptConnection.ListChatGptModelsAsync(ct).ConfigureAwait(false);
+                var selectedModel = request.Model ?? modelSettingsService.Read().Model;
+                if (!choices.Any(m => m.Id == selectedModel))
+                    return BadRequest(new SettingsErrorDto("model_unavailable", "该模型不在当前账号的可用列表中。"));
+            }
             var existingCreds = modelSettingsService.ReadProbeCredentials();
             var updated = modelSettingsService.Update(new ModelSettingsUpdate(
                 EndpointTemplate: request.ApiUrl,
@@ -237,13 +281,17 @@ public sealed class ExecutionSettingsController(
                 Temperature: request.Temperature,
                 TopP: request.TopP,
                 ApiKey: request.ApiKey,
-                SupportsMultimodal: request.SupportsMultimodal));
+                SupportsMultimodal: request.SupportsMultimodal,
+                AuthMode: request.AuthMode));
+
+            if (configuration is IConfigurationRoot root) root.Reload();
 
             // 写盘后立刻同步内存中的上下文窗口上限，避免等待配置文件 FileSystemWatcher 重载期间读到旧阈值。
             if (contextCompressionTriggerOptions is not null && updated.MaxTokensLength is > 0)
             {
                 contextCompressionTriggerOptions.ModelMaxContextTokens = updated.MaxTokensLength.Value;
             }
+            if (updated.AuthMode == "ChatGPT") return Ok(ToModelDto(updated));
 
             var effectiveApiUrl = request.ApiUrl ?? existingCreds.EndpointTemplate;
             var effectiveApiMode = request.ApiMode ?? existingCreds.ApiMode;
@@ -300,6 +348,10 @@ public sealed class ExecutionSettingsController(
         {
             return BadRequest(new SettingsErrorDto("invalid_model_settings", ex.Message));
         }
+        catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException)
+        {
+            return BadRequest(new SettingsErrorDto("model_connection_failed", "模型连接不可用，请检查连接或重新登录 ChatGPT。"));
+        }
     }
 
     public async Task<IResult> GetSystemStatus(
@@ -336,6 +388,11 @@ public sealed class ExecutionSettingsController(
                 !string.IsNullOrWhiteSpace(modelSection["ApiUrl"]) &&
                 !string.IsNullOrWhiteSpace(modelSection["ApiKey"]) &&
                 !string.IsNullOrWhiteSpace(modelSection["Model"]));
+        if (modelSettingsService?.Read().AuthMode == "ChatGPT" || modelSection?["AuthMode"] == "ChatGPT")
+        {
+            var status = chatGptConnection?.Status();
+            modelConfigured = status?.Accounts.Any(a => a.Id == status.ActiveAccountId && a.Connected && a.PlanEnabled) == true;
+        }
         var preflightMode = configuration is not null
             ? HostPreflight.ResolvePreflightMode(configuration).ToString()
             : LocalPreflightMode.Fail.ToString();
@@ -370,5 +427,6 @@ public sealed class ExecutionSettingsController(
             view.ApiKeyLast4,
             view.SupportsMultimodal,
             view.MultimodalProbeStatus,
-            view.MultimodalProbeMessage);
+            view.MultimodalProbeMessage,
+            view.AuthMode);
 }

@@ -15,7 +15,7 @@ import type {
 
 export type SystemStatusSummary = components['schemas']['SystemStatusSummaryDto'];
 export type ExecutionSettings = components['schemas']['ExecutionSettingsDto'];
-export type ModelSettings = components['schemas']['ModelSettingsDto'];
+export type ModelSettings = Omit<components['schemas']['ModelSettingsDto'], 'authMode'> & { authMode?: string };
 export type SessionSummary = components['schemas']['SessionSummaryDto'];
 export type ConversationSummary = components['schemas']['ConversationSummaryDto'];
 export type SessionPlan = components['schemas']['SessionPlanDto'];
@@ -218,6 +218,9 @@ export const apiClient = {
 
   getModelSettings(auth: ApiAuthContext): Promise<ModelSettings> {
     return requestJson<ModelSettings>(auth, 'GET', '/api/settings/model');
+  },
+  getModelCatalog(auth: ApiAuthContext): Promise<import('@shared/ipc').ModelChoice[]> {
+    return requestJson(auth, 'GET', '/api/settings/model/catalog');
   },
 
   bootstrapSession(auth: ApiAuthContext, targetSessionId?: string | null): Promise<SessionBootstrapResponse> {

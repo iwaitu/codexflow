@@ -6,6 +6,7 @@ import {
   IPC_CHANNELS,
   isLocalBackendConnection,
   type AppUpdateState,
+  type ChatGptConnectionState,
   type ClassifiedDroppedFile,
   type ComputerControlOverlayState,
   type ConnectStandalonePayload,
@@ -449,6 +450,29 @@ function registerIpcHandlers(manager: BackendManager): void {
   ipcMain.handle(IPC_CHANNELS.updateModelSettings, async (event, payload: UpdateModelSettingsPayload) => {
     assertTrustedIpcSender(event);
     return callControlPlane(manager.getControlPlaneCredentials(), 'PUT', '/api/settings/model', payload);
+  });
+
+  ipcMain.handle(IPC_CHANNELS.chatGptConnection, async (event, action: unknown, accountId: unknown) => {
+    assertTrustedIpcSender(event);
+    if (!['status', 'login', 'cancel', 'logout', 'select'].includes(String(action)) ||
+        (accountId !== undefined && typeof accountId !== 'string')) throw new Error('Invalid ChatGPT action.');
+    const credentials = manager.getControlPlaneCredentials();
+    if (action === 'status') return callControlPlane<ChatGptConnectionState>(credentials, 'GET', '/api/settings/chatgpt');
+    if (action === 'login') {
+      const result = await callControlPlane<{ authorizationUrl: string }>(credentials, 'POST', '/api/settings/chatgpt/login', { accountId });
+      if (!result.ok || !result.data) return result;
+      const url = new URL(result.data.authorizationUrl);
+      if (url.origin !== 'https://auth.openai.com' || url.pathname !== '/api/accounts/authorize') throw new Error('Invalid ChatGPT sign-in URL.');
+      try {
+        await shell.openExternal(url.toString());
+      } catch {
+        await callControlPlane(credentials, 'POST', '/api/settings/chatgpt/cancel', {});
+        throw new Error('无法打开系统浏览器，请重试 ChatGPT 登录。');
+      }
+      // Authorization URLs may contain an ID-token hint; keep them out of the renderer.
+      return callControlPlane<ChatGptConnectionState>(credentials, 'GET', '/api/settings/chatgpt');
+    }
+    return callControlPlane<ChatGptConnectionState>(credentials, 'POST', `/api/settings/chatgpt/${String(action)}`, { accountId });
   });
 
   ipcMain.handle(IPC_CHANNELS.updateBrowserSettings, async (event, payload: unknown) => {

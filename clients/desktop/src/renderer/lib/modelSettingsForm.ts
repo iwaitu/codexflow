@@ -7,6 +7,7 @@ export const MAX_CONTEXT_PRESETS: ReadonlyArray<{ value: number; label: string }
   { value: 65536, label: '64K' },
   { value: 128000, label: '128K' },
   { value: 200000, label: '200K' },
+  { value: 1050000, label: '1.05M' },
 ];
 
 export interface ModelSettingsFormInput {

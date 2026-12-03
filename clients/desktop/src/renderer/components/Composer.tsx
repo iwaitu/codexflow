@@ -52,6 +52,7 @@ interface ComposerProps {
   planModeActive?: boolean;
   controlPlaneAvailable?: boolean;
   isComputerActive?: boolean;
+  modelPicker?: React.ReactNode;
   onSend: (text: string, attachments?: PendingAttachment[]) => Promise<void>;
   onCancel: () => Promise<void>;
   onEmergencyStop?: () => Promise<void>;
@@ -72,6 +73,7 @@ export const Composer: React.FC<ComposerProps> = ({
   planModeActive = false,
   controlPlaneAvailable = true,
   isComputerActive = false,
+  modelPicker,
   onSend,
   onCancel,
   onEmergencyStop,
@@ -744,7 +746,7 @@ export const Composer: React.FC<ComposerProps> = ({
         />
 
         <div className="mt-1.5 flex items-center justify-between pt-0.5">
-          <div className="flex items-center gap-1.5 text-xs text-slate-400">
+          <div className="flex min-w-0 items-center gap-1.5 text-xs text-slate-400">
             <button
               type="button"
               disabled={disabled || sending}
@@ -771,6 +773,7 @@ export const Composer: React.FC<ComposerProps> = ({
                   : undefined
               }
             />
+            {modelPicker}
           </div>
 
           <div className="flex items-center gap-2">

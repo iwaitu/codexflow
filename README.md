@@ -247,6 +247,10 @@ Business plugin credential persistence currently uses Windows DPAPI. Linux and m
 
 Model settings saved through the UI are stored in the user-level `~/.codexflow/appsettings.json` and are watched for changes. The settings API returns key status and a masked suffix, rather than the full key. Keep that file and runtime credentials out of source control and screenshots.
 
+The local desktop client also supports [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source). Choose **Continue with ChatGPT** in onboarding or Settings → Model Endpoint, then sign in and authorize plan usage in the system browser. Saved accounts keep separate registrations and credentials in `chatgpt-auth.json` under the user configuration directory; tokens stay in the backend. Signing out does not automatically switch to API key billing. Select the API key connection explicitly when needed. This integration is intended for open-source, locally hosted apps; available models and usage depend on the account and workspace grant.
+
+The model picker below the composer loads the current connection's model catalog and saves the selected model for subsequent requests across local sessions. Switching is disabled during the current turn. Settings links to ChatGPT usage, and the configured context limit should match the selected model.
+
 Environment variables are useful for scripted standalone launches. Nested .NET settings use double underscores:
 
 | Setting | Purpose |

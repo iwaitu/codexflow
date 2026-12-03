@@ -51,6 +51,7 @@ function installMockBridge(overrides: Partial<DesktopBridge> = {}): DesktopBridg
     submitPlanChatAction: vi.fn().mockResolvedValue({ ok: true, status: 202 }),
     updateExecutionSettings: vi.fn().mockResolvedValue({ ok: true, status: 200 }),
     updateModelSettings: vi.fn().mockResolvedValue({ ok: true, status: 200 }),
+    chatGptConnection: vi.fn().mockResolvedValue({ ok: true, status: 200, data: { activeAccountId: null, signingIn: false, error: null, accounts: [] } }),
     updateBrowserSettings: vi.fn().mockResolvedValue({ ok: true, status: 200 }),
     closeBrowserSession: vi.fn().mockResolvedValue({ ok: true, status: 200, data: { closed: true, sessionId: 's1' } }),
     startBrowserTakeover: vi.fn().mockResolvedValue({ ok: true, status: 200, data: { active: true, sessionId: 's1' } }),

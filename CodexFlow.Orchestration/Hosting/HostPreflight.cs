@@ -107,6 +107,12 @@ public static class HostPreflight
 
     private static async Task CheckModelAsync(IConfigurationSection model, HttpMessageHandler? handler, List<PreflightIssue> issues, CancellationToken ct)
     {
+        if (string.Equals(model["AuthMode"], "ChatGPT", StringComparison.OrdinalIgnoreCase))
+        {
+            if (string.IsNullOrWhiteSpace(model["ChatGPTModel"]))
+                issues.Add(new PreflightIssue("Model", "请在模型设置中登录 ChatGPT 并选择模型。"));
+            return;
+        }
         var apiUrl = model["ApiUrl"];
         var apiKey = model["ApiKey"];
         var name = model["Model"];

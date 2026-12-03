@@ -43,6 +43,7 @@ process.stdin.on('end', () => {
   }
 
   const stateFile = process.env.MOCK_STATE_FILE;
+  let selectedModel = process.env.MOCK_CHATGPT_ENABLED === '1' ? 'gpt-6.1-terra' : 'qwen3.8-27b-fp8';
   const state = {
     epoch: `epoch-${process.pid}`,
     seq: 1,
@@ -180,11 +181,24 @@ process.stdin.on('end', () => {
         });
       }
 
-      if (req.method === 'GET' && url.pathname === '/api/settings/model') {
+      if (req.method === 'GET' && url.pathname === '/api/settings/chatgpt') {
+        if (!isControl) return sendJson(403, { code: 'forbidden' });
+        return sendJson(200, { activeAccountId: 'oaiapp_mock', signingIn: false, error: null,
+          accounts: [{ id: 'oaiapp_mock', label: 'desktop@example.test', connected: true, planEnabled: true }] });
+      }
+      if (req.method === 'GET' && url.pathname === '/api/settings/model/catalog') {
+        return sendJson(200, [{ id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra' }, { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol' }]);
+      }
+      if ((req.method === 'GET' || req.method === 'PUT') && url.pathname === '/api/settings/model') {
+        if (req.method === 'PUT') {
+          if (!isControl) return sendJson(403, { code: 'forbidden' });
+          selectedModel = body.model ?? selectedModel;
+        }
         return sendJson(200, {
+          authMode: process.env.MOCK_CHATGPT_ENABLED === '1' ? 'ChatGPT' : 'ApiKey',
           apiUrl: 'http://10.0.30.247:8001/v1/{1}',
           apiMode: 'ChatCompletions',
-          model: 'qwen3.8-27b-fp8',
+          model: selectedModel,
           maxTokensLength: 128000,
           temperature: null,
           topP: null,

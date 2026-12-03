@@ -11,6 +11,7 @@ using CodexFlow.Controllers;
 using CodexFlow.Core.Execution.Approval;
 using CodexFlow.Core.Models.Jobs;
 using CodexFlow.Core.Skills;
+using CodexFlow.Core.Services;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
@@ -213,6 +214,39 @@ internal static class SimpleGatewayEndpoints
             return handler.DeletePermission(ruleId);
         }).RequireAuthorization(ControlPlane).ProducesJson<DeletePermissionRuleResponse>();
 
+        settings.MapGet("/settings/chatgpt", static (HttpContext context, [FromServices] ExecutionSettingsController handler) =>
+        {
+            handler.Bind(context);
+            return handler.GetChatGptConnection();
+        }).RequireAuthorization(ControlPlane).ProducesJson<ChatGptConnectionView>();
+
+        settings.MapPost("/settings/chatgpt/login", static (HttpContext context,
+            [FromServices] ExecutionSettingsController handler, [FromBody] ChatGptAccountRequest request, CancellationToken ct) =>
+        {
+            handler.Bind(context);
+            return handler.ChatGptAction("login", request, ct);
+        }).RequireAuthorization(ControlPlane).Accepts<ChatGptAccountRequest>(Json)
+            .ProducesJson<ChatGptLoginView>().ProducesJson<SettingsErrorDto>(400);
+
+        foreach (var action in new[] { "logout", "cancel", "select" })
+        {
+            var operation = action;
+            settings.MapPost("/settings/chatgpt/" + operation, (HttpContext context,
+                [FromServices] ExecutionSettingsController handler, [FromBody] ChatGptAccountRequest request, CancellationToken ct) =>
+            {
+                handler.Bind(context);
+                return handler.ChatGptAction(operation, request, ct);
+            }).RequireAuthorization(ControlPlane).Accepts<ChatGptAccountRequest>(Json)
+                .ProducesJson<ChatGptConnectionView>().ProducesJson<SettingsErrorDto>(400);
+        }
+
+        settings.MapGet("/settings/model/catalog", static (HttpContext context,
+            [FromServices] ExecutionSettingsController handler, CancellationToken ct) =>
+        {
+            handler.Bind(context);
+            return handler.GetModelCatalog(ct);
+        }).RequireAuthorization(ActiveUser).ProducesJson<IReadOnlyList<ModelChoice>>();
+
         settings.MapGet("/settings/model", static (HttpContext context, [FromServices] ExecutionSettingsController handler) =>
         {
             handler.Bind(context);
@@ -279,6 +313,10 @@ internal static class SimpleGatewayEndpoints
 [JsonSerializable(typeof(PermissionRuleListResponse))]
 [JsonSerializable(typeof(DeletePermissionRuleResponse))]
 [JsonSerializable(typeof(ModelSettingsDto))]
+[JsonSerializable(typeof(ChatGptConnectionView))]
+[JsonSerializable(typeof(ChatGptLoginView))]
+[JsonSerializable(typeof(ChatGptAccountRequest))]
+[JsonSerializable(typeof(IReadOnlyList<ModelChoice>))]
 [JsonSerializable(typeof(UpdateModelSettingsRequest))]
 [JsonSerializable(typeof(SettingsErrorDto))]
 [JsonSerializable(typeof(SystemStatusSummaryDto))]

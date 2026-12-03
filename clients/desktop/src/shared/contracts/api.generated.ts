@@ -3514,6 +3514,259 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/settings/chatgpt": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ChatGptConnectionView"];
+                        "text/json": components["schemas"]["ChatGptConnectionView"];
+                        "text/plain": components["schemas"]["ChatGptConnectionView"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/chatgpt/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/*+json": components["schemas"]["ChatGptAccountRequest"];
+                    "application/json": components["schemas"]["ChatGptAccountRequest"];
+                    "text/json": components["schemas"]["ChatGptAccountRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ChatGptConnectionView"];
+                        "text/json": components["schemas"]["ChatGptConnectionView"];
+                        "text/plain": components["schemas"]["ChatGptConnectionView"];
+                    };
+                };
+                /** @description Bad Request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SettingsErrorDto"];
+                        "text/json": components["schemas"]["SettingsErrorDto"];
+                        "text/plain": components["schemas"]["SettingsErrorDto"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/chatgpt/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/*+json": components["schemas"]["ChatGptAccountRequest"];
+                    "application/json": components["schemas"]["ChatGptAccountRequest"];
+                    "text/json": components["schemas"]["ChatGptAccountRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ChatGptLoginView"];
+                        "text/json": components["schemas"]["ChatGptLoginView"];
+                        "text/plain": components["schemas"]["ChatGptLoginView"];
+                    };
+                };
+                /** @description Bad Request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SettingsErrorDto"];
+                        "text/json": components["schemas"]["SettingsErrorDto"];
+                        "text/plain": components["schemas"]["SettingsErrorDto"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/chatgpt/logout": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/*+json": components["schemas"]["ChatGptAccountRequest"];
+                    "application/json": components["schemas"]["ChatGptAccountRequest"];
+                    "text/json": components["schemas"]["ChatGptAccountRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ChatGptConnectionView"];
+                        "text/json": components["schemas"]["ChatGptConnectionView"];
+                        "text/plain": components["schemas"]["ChatGptConnectionView"];
+                    };
+                };
+                /** @description Bad Request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SettingsErrorDto"];
+                        "text/json": components["schemas"]["SettingsErrorDto"];
+                        "text/plain": components["schemas"]["SettingsErrorDto"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/chatgpt/select": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/*+json": components["schemas"]["ChatGptAccountRequest"];
+                    "application/json": components["schemas"]["ChatGptAccountRequest"];
+                    "text/json": components["schemas"]["ChatGptAccountRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ChatGptConnectionView"];
+                        "text/json": components["schemas"]["ChatGptConnectionView"];
+                        "text/plain": components["schemas"]["ChatGptConnectionView"];
+                    };
+                };
+                /** @description Bad Request */
+                400: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SettingsErrorDto"];
+                        "text/json": components["schemas"]["SettingsErrorDto"];
+                        "text/plain": components["schemas"]["SettingsErrorDto"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings/computer": {
         parameters: {
             query?: never;
@@ -3776,6 +4029,43 @@ export type paths = {
                 };
             };
         };
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings/model/catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ModelChoice"][];
+                        "text/json": components["schemas"]["ModelChoice"][];
+                        "text/plain": components["schemas"]["ModelChoice"][];
+                    };
+                };
+            };
+        };
+        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -5473,6 +5763,24 @@ export type components = {
             /** Format: int64 */
             sizeBytes: number | string;
         };
+        ChatGptAccountRequest: {
+            accountId?: null | string;
+        };
+        ChatGptAccountView: {
+            connected: boolean;
+            id: string;
+            label: string;
+            planEnabled: boolean;
+        };
+        ChatGptConnectionView: {
+            accounts: components["schemas"]["ChatGptAccountView"][];
+            activeAccountId: null | string;
+            error: null | string;
+            signingIn: boolean;
+        };
+        ChatGptLoginView: {
+            authorizationUrl: string;
+        };
         CompactSessionContextRequest: {
             conversationId?: null | string;
             focus?: null | string;
@@ -5776,11 +6084,17 @@ export type components = {
             requestId: null | string;
         };
         JsonElement: unknown;
+        ModelChoice: {
+            id: string;
+            label: string;
+        };
         ModelSettingsDto: {
             apiKeyLast4: null | string;
             apiKeySet: boolean;
             apiMode: null | string;
             apiUrl: null | string;
+            /** @default ApiKey */
+            authMode: string;
             /** Format: int32 */
             maxTokensLength: null | number | string;
             model: null | string;
@@ -6538,6 +6852,7 @@ export type components = {
             apiKey?: null | string;
             apiMode?: null | string;
             apiUrl?: null | string;
+            authMode?: null | string;
             /** Format: int32 */
             maxTokensLength?: null | number | string;
             model?: null | string;
