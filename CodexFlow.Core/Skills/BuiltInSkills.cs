@@ -11,9 +11,11 @@ public static class BuiltInSkills
     public const string FrontendBrowserDebug = "frontend-browser-debug";
     public const string DesktopControl = "desktop-control";
     public const string SkillCreator = "skill-creator";
+    public const string SwarmSubAgent = "swarm-sub-agent";
     private const string FrontendBrowserDebugResource = "CodexFlow.Skills.frontend-browser-debug.SKILL.md";
     private const string DesktopControlResource = "CodexFlow.Skills.desktop-control.SKILL.md";
     private const string SkillCreatorResource = "CodexFlow.Skills.skill-creator.SKILL.md";
+    private const string SwarmSubAgentResource = "CodexFlow.Skills.swarm-sub-agent.SKILL.md";
 
     public static IReadOnlyList<BuiltInSkillDto> All { get; } = Array.AsReadOnly<BuiltInSkillDto>(
     [
@@ -25,7 +27,10 @@ public static class BuiltInSkills
             "用桌面控制在指定应用中点击目标按钮，再截图确认窗口是否响应。"),
         new(SkillCreator, "Skill 创建助手",
             "把可复用的流程写成 Skill，生成或更新 SKILL.md，并检查触发条件和示例。",
-            "用 skill-creator 创建一个 Skill，把我接下来描述的流程写成可下载的 SKILL.md。")
+            "用 skill-creator 创建一个 Skill，把我接下来描述的流程写成可下载的 SKILL.md。"),
+        new(SwarmSubAgent, "Swarm 子代理",
+            "在日常模式下并行委派独立的分析任务，通过 A2A 将各子代理的结果回传给主会话。",
+            "用 swarm-sub-agent 从成本、交付风险和维护三个角度独立分析我给出的方案，然后汇总结论。")
     ]);
 
     internal static async Task<string?> ReadAsync(string? name, CancellationToken cancellationToken)
@@ -35,6 +40,7 @@ public static class BuiltInSkills
             FrontendBrowserDebug => FrontendBrowserDebugResource,
             DesktopControl => DesktopControlResource,
             SkillCreator => SkillCreatorResource,
+            SwarmSubAgent => SwarmSubAgentResource,
             _ => null
         };
         if (resourceName is null)

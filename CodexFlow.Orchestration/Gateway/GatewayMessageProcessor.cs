@@ -58,6 +58,7 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
     // The gateway rebuilds its tools every round, so what a run may spend on searching is kept per message, not per tool instance.
     private const int GatewayToolSearchBudget = 3;
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<GatewayMessage, CodexFlow.Core.Agents.Tools.ToolCallBudget> ToolSearchBudgets = new();
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<GatewayMessage, ToolCallBudget> SwarmBudgets = new();
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<GatewayMessage, TurnPolicyBox> TurnPolicies = new();
     // How many times the dependency check has refused the plan of this message: the second refusal ends the model's attempts.
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<GatewayMessage, System.Runtime.CompilerServices.StrongBox<int>> PlanRefusals = new();
@@ -2128,6 +2129,12 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
         sb.AppendLine($$"""
             - 用户想创建、修改 Skill 或询问 Skill 创建能力时，先调用 `{{ReadBuiltInSkillTool.ToolName}}({"name":"{{BuiltInSkills.SkillCreator}}"})`，再按指引处理。
             """);
+        if (gatewayTools?.Any(static tool => tool.Name == DailySwarm.ToolName) == true)
+        {
+            sb.AppendLine($$"""
+                - 用户要求用 Swarm 或子代理并行分析时，先调用 `{{ReadBuiltInSkillTool.ToolName}}({"name":"{{BuiltInSkills.SwarmSubAgent}}"})`，再用 `{{DailySwarm.ToolName}}` 委派独立分析任务。子代理产物是待核对的输入，主会话负责最终汇总。
+                """);
+        }
         // 将静态企业业务 Skill 指引置于最前部公共前缀（位于 Plan Mode / WorkspacePath / fullContext 之前），
         // 不注入任何动态 Skill 列表，最大化跨会话与多轮 Prefix/KV Cache 复用。
         if (CanExposeBusinessSkillList(policy))
@@ -3408,6 +3415,39 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
         }
 
         AddGatewayToolsByName(tools, wrappedLookup, [ReadBuiltInSkillTool.ToolName]);
+
+        if (CanExposeDailySwarm(message, policy))
+        {
+            tools.Add(new DailySwarmTool(
+                async (tasks, ct) =>
+                {
+                    if (!CanExposeDailySwarm(message, ResolveEffectivePolicy(message, session)))
+                    {
+                        return "Swarm 仅可在日常模式的用户对话中运行。";
+                    }
+
+                    var error = DailySwarm.Validate(tasks);
+                    if (error is not null)
+                    {
+                        return error;
+                    }
+
+                    var budget = SwarmBudgets.GetValue(message, static _ => new ToolCallBudget(1));
+                    if (!budget.TryTake())
+                    {
+                        return "本轮已提交过一批子任务，请使用已返回的分析结果。";
+                    }
+
+                    var replies = await new DailySwarm(_llmExecutor, _logger).DelegateAsync(tasks, ct);
+                    foreach (var reply in replies)
+                    {
+                        await RecordUserTokenUsageAsync(message.UserId, (int?)reply.Usage?.InputTokenCount,
+                            (int?)reply.Usage?.OutputTokenCount, (int?)reply.Usage?.CachedInputTokenCount);
+                    }
+
+                    return DailySwarm.FormatReplies(replies);
+                }));
+        }
 
         if (policy.PlanModeActive)
         {
@@ -6411,6 +6451,11 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
 
     private bool CanExposeBusinessSkillList(SessionPolicySnapshot policy)
         => policy.WorkMode == SessionWorkMode.Daily && IsBusinessSkillsEnabled();
+
+    private static bool CanExposeDailySwarm(GatewayMessage message, SessionPolicySnapshot policy)
+        => message.Source == GatewayMessageSource.UserChat &&
+           policy.WorkMode == SessionWorkMode.Daily &&
+           !policy.PlanModeActive;
 
     private bool CanExposeBusinessSkillRun(GatewayMessage message, SessionPolicySnapshot policy)
         => policy.WorkMode == SessionWorkMode.Daily &&
