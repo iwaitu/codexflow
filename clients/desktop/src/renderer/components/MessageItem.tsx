@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { Bot, Check, ChevronDown, ChevronRight, Copy, Info, User } from 'lucide-react';
 import { formatFileSize, getAttachmentVisualMeta, parseMessageWithAttachments } from '../lib/attachments';
-import { splitHighlightSegments } from '../lib/chatSearch';
+import { splitHighlightSegments, visibleThinkingContent } from '../lib/chatSearch';
 import type { UiMessage } from '../lib/sessionRecovery';
 import { AttachmentTypeIcon } from './AttachmentTypeIcon';
 import { MarkdownRenderer } from './MarkdownRenderer';
+import { SwarmProgressCard } from './SwarmProgressCard';
 
 interface MessageItemProps {
   message: UiMessage;
@@ -99,6 +100,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
   }
 
   const isUser = message.role === 'user';
+  const thinkingContent = visibleThinkingContent(message.thinkingContent);
   const parsedUserContent = isUser ? parseMessageWithAttachments(message.content) : null;
 
   return (
@@ -117,7 +119,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
             : 'border border-slate-800/80 bg-slate-900/80 text-slate-100'
         } ${matchRingClass}`}
       >
-        {!isUser && message.thinkingContent && (
+        {!isUser && thinkingContent && (
           <div className="mb-2 rounded-lg border border-slate-800 bg-slate-950/60">
             <button
               type="button"
@@ -130,7 +132,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
             {thinkingOpen && (
               <div className="border-t border-slate-800 px-3 py-2 text-xs text-slate-300 whitespace-pre-wrap">
                 {renderHighlightedText(
-                  message.thinkingContent,
+                  thinkingContent,
                   searchQuery,
                   isActiveSearchMatch && activeSearchField === 'thinking',
                   activeOccurrenceInField,
@@ -182,6 +184,12 @@ export const MessageItem: React.FC<MessageItemProps> = ({
         ) : message.content && (
           <div data-search-markdown-id={message.id}>
             <MarkdownRenderer content={message.content} />
+          </div>
+        )}
+
+        {!isUser && message.swarmProgress && (
+          <div className={message.content ? 'mt-2' : undefined}>
+            <SwarmProgressCard key={message.swarmProgress.batchId} progress={message.swarmProgress} />
           </div>
         )}
 

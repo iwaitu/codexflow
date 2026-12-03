@@ -1,7 +1,9 @@
 import type { PendingApprovalItem, SessionPlan, SessionSnapshot } from './apiClient';
 import type { SseToolApprovalRequestPayload } from '@shared/contracts/sse.generated';
+import { parseSwarmOutput, readSwarmHistory, swarmToolName, type SwarmProgress } from './swarmProgress';
 
 export interface UiMessage {
+  swarmProgress?: SwarmProgress;
   id: string;
   role: 'user' | 'assistant' | 'system';
   content: string;
@@ -14,6 +16,7 @@ export interface UiMessage {
 }
 
 export interface UiToolCall {
+  swarmProgress?: SwarmProgress;
   key: string;
   callId: string | null;
   name: string;
@@ -135,8 +138,20 @@ export function normalizeApprovalFromSse(payload: SseToolApprovalRequestPayload)
 type ToolResult = NonNullable<SessionSnapshot['activeToolResults']>[number];
 type ToolOutput = NonNullable<SessionSnapshot['activeToolOutputs']>[number];
 
+// The host admits one batch per turn. Keep the model call ID for the surrounding tool_started/result events.
+export function mergeSwarmProgress(tools: UiToolCall[], next: SwarmProgress): UiToolCall[] {
+  const batch = tools.find((tool) => tool.swarmProgress);
+  if (batch?.swarmProgress && (batch.swarmProgress.batchId !== next.batchId || batch.swarmProgress.seq >= next.seq)) return tools;
+  const tool = batch ?? [...tools].reverse().find((item) => item.name === swarmToolName && item.status !== 'failed');
+  if (tool) return tools.map((item) => item === tool ? { ...item, swarmProgress: next } : item);
+  return [...tools, {
+    key: next.batchId, callId: null, name: swarmToolName, status: 'running', swarmProgress: next,
+    outputStdout: '', outputStderr: '', outputTruncated: false, suppressedLines: 0,
+  }];
+}
+
 function recoverToolCalls(results: ToolResult[], outputs: ToolOutput[]): UiToolCall[] {
-  const toolCalls: UiToolCall[] = [];
+  let toolCalls: UiToolCall[] = [];
   for (const r of results) {
     toolCalls.push({
       key: r.callId || `snap-result-${toolCalls.length}`,
@@ -151,6 +166,11 @@ function recoverToolCalls(results: ToolResult[], outputs: ToolOutput[]): UiToolC
   }
 
   for (const o of outputs) {
+    const progress = parseSwarmOutput(o.tool, o.commandTaskId, o.stdout);
+    if (progress) {
+      toolCalls = mergeSwarmProgress(toolCalls, progress);
+      continue;
+    }
     const taskId = o.commandTaskId ?? null;
     const byId = taskId ? toolCalls.find((t) => t.callId === taskId) : undefined;
     const runningSameName = !byId
@@ -180,10 +200,9 @@ function recoverToolCalls(results: ToolResult[], outputs: ToolOutput[]): UiToolC
   return toolCalls;
 }
 
-export function toChatMessages(messages: readonly (Omit<UiMessage, 'role'> & { role: string })[]): UiMessage[] {
+export function toChatMessages(messages: readonly (Omit<UiMessage, 'role'> & { role: string; toolCallResult?: string | null })[]): UiMessage[] {
   return messages
-    .filter((message) => message.role !== 'assistant' || Boolean(message.content || message.thinkingContent))
-    .map((message) => ({
+    .map((message): UiMessage => ({
       id: message.id,
       role: message.role === 'user' || message.role === 'assistant' ? message.role : 'system',
       content: message.content,
@@ -192,7 +211,9 @@ export function toChatMessages(messages: readonly (Omit<UiMessage, 'role'> & { r
       notificationMeta: message.notificationMeta ?? null,
       truncated: message.truncated,
       createdUtc: message.createdUtc,
-    }));
+      swarmProgress: message.role === 'assistant' ? readSwarmHistory(message.toolCallResult) : undefined,
+    }))
+    .filter((message) => message.role !== 'assistant' || Boolean(message.content || message.thinkingContent || message.swarmProgress));
 }
 
 export function buildRecoveredSessionState(snapshot: SessionSnapshot): {

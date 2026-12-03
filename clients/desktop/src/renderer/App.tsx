@@ -83,6 +83,7 @@ export const App: React.FC = () => {
     streamingThinking,
     isThinkingStreaming,
     isTurnRunning,
+    turnConversationId,
     turnNotice,
     toolCalls,
     pendingApprovals,
@@ -129,6 +130,7 @@ export const App: React.FC = () => {
     dismissPlanModeExitRequest,
   } = useAppStore();
 
+  const viewingTurn = !turnConversationId || turnConversationId === activeConversationId;
   const showJobsTab = activeWorkMode !== 'Daily' || jobs.length > 0 || Boolean(workerBar.message);
 
   useEffect(() => {
@@ -1528,11 +1530,11 @@ export const App: React.FC = () => {
                     conversationId={activeConversationId}
                     messages={messages}
                     messagesTruncated={messagesTruncated}
-                    streamingContent={streamingContent}
-                    streamingThinking={streamingThinking}
-                    isThinkingStreaming={isThinkingStreaming}
-                    isTurnRunning={isTurnRunning}
-                    toolCalls={toolCalls}
+                    streamingContent={viewingTurn ? streamingContent : ''}
+                    streamingThinking={viewingTurn ? streamingThinking : ''}
+                    isThinkingStreaming={viewingTurn && isThinkingStreaming}
+                    isTurnRunning={viewingTurn && isTurnRunning}
+                    toolCalls={viewingTurn ? toolCalls : []}
                     pendingApprovals={pendingApprovals}
                     pendingBusinessApprovals={pendingBusinessApprovals}
                     pendingBrowserApprovals={pendingBrowserApprovals}

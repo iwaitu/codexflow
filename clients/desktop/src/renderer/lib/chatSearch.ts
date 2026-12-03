@@ -17,6 +17,10 @@ export interface HighlightSegment {
 const MATCH_HIGHLIGHT_KEY = 'chat-search-match';
 const ACTIVE_HIGHLIGHT_KEY = 'chat-search-active';
 
+export function visibleThinkingContent(value: string | null | undefined): string {
+  return value?.trim() === '[thoughtSignature]' ? '' : value ?? '';
+}
+
 function getSearchableContent(message: UiMessage): string {
   if (message.role === 'user') {
     return parseMessageWithAttachments(message.content).text;
@@ -48,7 +52,7 @@ export function findSessionSearchMatches(messages: UiMessage[], rawQuery: string
   for (let i = 0; i < messages.length; i += 1) {
     const msg = messages[i]!;
     if (msg.role !== 'user' && msg.thinkingContent) {
-      const thinkingHits = collectOccurrences(msg.thinkingContent, lowerQuery);
+      const thinkingHits = collectOccurrences(visibleThinkingContent(msg.thinkingContent), lowerQuery);
       for (let occ = 0; occ < thinkingHits.length; occ += 1) {
         matches.push({
           messageIndex: i,

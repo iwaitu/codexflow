@@ -524,12 +524,17 @@ public sealed class P3FilesSnapshotContractsAndHostingTests : IDisposable
         await using var scope = host.Services.CreateAsyncScope();
         var chat = scope.ServiceProvider.GetRequiredService<IChatService>();
         var conversationId = await chat.CreateConversationInSession(LocalUser.Id, sessionId, name: "Tool history");
+        var batchId = "swarm:" + Guid.NewGuid().ToString("N");
+        const string progress = """{"kind":"swarm_progress","version":1,"seq":3,"items":[{"label":"Time","state":"completed"},{"label":"Seats","state":"completed"}]}""";
+        var swarm = new GatewayChannelToolOutputSnapshot("swarm_delegate", batchId, progress, null, false, null);
+        var logs = Enumerable.Range(0, 45).Select(i =>
+            new GatewayChannelToolOutputSnapshot("run_shell", $"shell-{i}", new string('x', 1400), null, false, null));
         var largeHistory = JsonSerializer.Serialize(new
         {
             results = Enumerable.Range(0, 15).Select(i => new GatewayChannelToolResultSnapshot(
                 "computer_act", $"c{i}", i != 14, i == 14 ? "window drift" : new string('x', 4200), false)),
             resultsTruncated = false,
-            outputs = Array.Empty<GatewayChannelToolOutputSnapshot>(),
+            outputs = logs.Append(swarm),
             outputsTruncated = false
         });
         await chat.AddMessageWithToolcall(LocalUser.Id, conversationId, "u", "", 0, largeHistory, "codex-v2", "", "", null);
@@ -546,6 +551,17 @@ public sealed class P3FilesSnapshotContractsAndHostingTests : IDisposable
         Assert.Equal(15, results.Length);
         Assert.Equal("window drift", results[^1].GetProperty("Result").GetString());
         Assert.False(results[^1].GetProperty("Success").GetBoolean());
+        var batch = Assert.Single(history.RootElement.GetProperty("outputs").EnumerateArray(),
+            row => row.GetProperty("CommandTaskId").GetString() == batchId);
+        Assert.Equal(progress, batch.GetProperty("Stdout").GetString());
+        Assert.True(history.RootElement.GetProperty("outputsTruncated").GetBoolean());
+
+        var conversation = await client.GetFromJsonAsync<JsonElement>($"/api/gateway/history/{conversationId}");
+        var cardMessage = Assert.Single(conversation.EnumerateArray(), row => row.TryGetProperty("toolCallResult", out _));
+        using var cardHistory = JsonDocument.Parse(cardMessage.GetProperty("toolCallResult").GetString()!);
+        var cardOutput = Assert.Single(cardHistory.RootElement.GetProperty("outputs").EnumerateArray());
+        Assert.Equal(progress, cardOutput.GetProperty("Stdout").GetString());
+        Assert.False(cardHistory.RootElement.TryGetProperty("results", out _));
     }
 
     [Fact]

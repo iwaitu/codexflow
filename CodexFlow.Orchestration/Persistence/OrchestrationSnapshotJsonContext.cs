@@ -55,7 +55,33 @@ internal sealed record GatewayToolHistoryEnvelope(
     [property: JsonPropertyName("results")] IReadOnlyList<GatewayChannelToolResultSnapshot> Results,
     [property: JsonPropertyName("resultsTruncated")] bool ResultsTruncated,
     [property: JsonPropertyName("outputs")] IReadOnlyList<GatewayChannelToolOutputSnapshot> Outputs,
-    [property: JsonPropertyName("outputsTruncated")] bool OutputsTruncated);
+    [property: JsonPropertyName("outputsTruncated")] bool OutputsTruncated)
+{
+    internal static bool IsSwarmBatch(string? tool, string? id)
+        => tool == "swarm_delegate" && id is { Length: 38 } &&
+           id.StartsWith("swarm:", StringComparison.Ordinal) &&
+           Guid.TryParseExact(id.AsSpan(6), "N", out _);
+
+    // Swarm updates replace the previous full snapshot in dispatch order. Keeping it first
+    // also preserves it when active telemetry is narrowed to the smaller history budget.
+    internal static bool RecordOutput(List<GatewayChannelToolOutputSnapshot> outputs,
+        GatewayChannelToolOutputSnapshot output, int limit)
+    {
+        if (IsSwarmBatch(output.Tool, output.CommandTaskId))
+        {
+            var previous = outputs.FindIndex(row => row.CommandTaskId == output.CommandTaskId && row.Tool == output.Tool);
+            if (previous >= 0) outputs.RemoveAt(previous);
+            outputs.Insert(0, output);
+            if (outputs.Count <= limit) return true;
+            outputs.RemoveAt(limit);
+            return false;
+        }
+
+        if (outputs.Count >= limit) return false;
+        outputs.Add(output);
+        return true;
+    }
+}
 
 internal sealed record BrowserApprovalDigestPayload(
     string V, string SessionId, string Tool, string Action, string TargetOrigin, string TargetUrl,

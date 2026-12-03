@@ -3,7 +3,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import { AlertTriangle, ArrowDown, Bot, ChevronDown, ChevronUp, FolderPlus, Loader2, Plus, RefreshCw, Search, ShieldCheck, X } from 'lucide-react';
 import type { BrowserApprovalRequestDto, BusinessApprovalRequestDto, ComputerApprovalRequestDto } from '@shared/ipc';
 import type { PlanModeExitRequestState, SessionWorkMode } from '../lib/apiClient';
-import { applyCssHighlightsForSearch, clearCssHighlightsForSearch, findSessionSearchMatches } from '../lib/chatSearch';
+import { applyCssHighlightsForSearch, clearCssHighlightsForSearch, findSessionSearchMatches, visibleThinkingContent } from '../lib/chatSearch';
 import type { UiMessage, UiPendingApproval, UiToolCall } from '../lib/sessionRecovery';
 import { BrowserApprovalCard } from './BrowserApprovalCard';
 import { BusinessSkillApprovalCard } from './BusinessSkillApprovalCard';
@@ -11,6 +11,7 @@ import { ChatTurnNavigation, collectChatTurns } from './ChatTurnNavigation';
 import { ComputerApprovalCard } from './ComputerApprovalCard';
 import { MarkdownRenderer } from './MarkdownRenderer';
 import { MessageItem } from './MessageItem';
+import { SwarmProgressCard } from './SwarmProgressCard';
 import { ToolApprovalCard } from './ToolApprovalCard';
 import { ToolCallCard } from './ToolCallCard';
 
@@ -203,6 +204,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     }
   }, [messages.length, virtualizer]);
 
+  const swarmProgress = toolCalls.find((tool) => tool.swarmProgress)?.swarmProgress;
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (
@@ -216,6 +218,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     streamingContent,
     streamingThinking,
     toolCalls.length,
+    swarmProgress?.seq,
     pendingApprovals.length,
     pendingBusinessApprovals.length,
     isTurnRunning,
@@ -229,7 +232,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
     el.scrollTop = el.scrollHeight;
   };
 
-  const activeToolCalls = toolCalls.filter((tool) => tool.status === 'called' || tool.status === 'running');
+  const activeToolCalls = toolCalls.filter((tool) => !tool.swarmProgress && (tool.status === 'called' || tool.status === 'running'));
+  const thinkingContent = visibleThinkingContent(streamingThinking);
 
   return (
     <div className="relative min-h-0 flex-1">
@@ -482,7 +486,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
       )}
 
-      {(isTurnRunning || streamingContent || streamingThinking) && (
+      {(isTurnRunning || streamingContent || thinkingContent) && (
         <div className="mt-3 space-y-3">
           {isTurnRunning && activeToolCalls.length > 0 && (
             <div className="space-y-2">
@@ -492,30 +496,33 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
           )}
 
-          {(streamingContent || streamingThinking || isTurnRunning) && (
-            <div className="flex gap-3">
-              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-600/20 text-indigo-300">
-                {isTurnRunning ? <Loader2 className="h-4 w-4 animate-spin" /> : <Bot className="h-4 w-4" />}
-              </div>
-              <div className="max-w-[85%] flex-1 rounded-xl border border-slate-800/80 bg-slate-900/80 px-4 py-3">
-                {streamingThinking && (
-                  <details open={isThinkingStreaming} className="mb-2 rounded-lg border border-slate-800 bg-slate-950/60">
-                    <summary className="cursor-pointer px-2.5 py-1.5 text-xs text-slate-400">
-                      {isThinkingStreaming ? '正在思考...' : '思考过程'}
-                    </summary>
-                    <div className="border-t border-slate-800 px-3 py-2 text-xs text-slate-300 whitespace-pre-wrap">
-                      {streamingThinking}
-                    </div>
-                  </details>
-                )}
-                {streamingContent ? (
-                  <MarkdownRenderer content={streamingContent} />
-                ) : (
-                  <span className="text-xs text-slate-400">正在处理请求...</span>
-                )}
-              </div>
+          <div className="flex gap-3">
+            <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-600/20 text-indigo-300">
+              {isTurnRunning ? <Loader2 className="h-4 w-4 animate-spin" /> : <Bot className="h-4 w-4" />}
             </div>
-          )}
+            <div className="max-w-[85%] flex-1 rounded-xl border border-slate-800/80 bg-slate-900/80 px-4 py-3">
+              {thinkingContent && (
+                <details open={isThinkingStreaming} className="mb-2 rounded-lg border border-slate-800 bg-slate-950/60">
+                  <summary className="cursor-pointer px-2.5 py-1.5 text-xs text-slate-400">
+                    {isThinkingStreaming ? '正在思考...' : '思考过程'}
+                  </summary>
+                  <div className="border-t border-slate-800 px-3 py-2 text-xs text-slate-300 whitespace-pre-wrap">
+                    {thinkingContent}
+                  </div>
+                </details>
+              )}
+              {streamingContent ? (
+                <MarkdownRenderer content={streamingContent} />
+              ) : !swarmProgress && (
+                <span className="text-xs text-slate-400">正在处理请求...</span>
+              )}
+              {swarmProgress && (
+                <div className={streamingContent ? 'mt-2' : undefined}>
+                  <SwarmProgressCard key={swarmProgress.batchId} progress={swarmProgress} />
+                </div>
+              )}
+            </div>
+          </div>
         </div>
       )}
 

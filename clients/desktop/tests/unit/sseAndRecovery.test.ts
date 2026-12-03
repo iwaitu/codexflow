@@ -233,6 +233,25 @@ describe('SSE parser and recovery scenarios', () => {
     expect(rest).toBe('id: 3\nevent: content\ndata: {"type"');
   });
 
+  it('rehydrates an in-flight swarm card alongside an unrelated tool call', () => {
+    const snapshot = makeBaseSnapshot();
+    const output = (seq: number, state: string) => ({
+      commandTaskId: 'swarm:0123456789abcdef0123456789abcdef',
+      tool: 'swarm_delegate',
+      stdout: JSON.stringify({ kind: 'swarm_progress', version: 1, seq, items: [
+        { label: '时间', state }, { label: '物资', state: 'running' },
+      ] }),
+      stderr: null, suppressedLines: 0, throttled: false,
+    });
+    const state = buildRecoveredSessionState({
+      ...snapshot, activeTurn: { ...snapshot.activeTurn!, isRunning: true },
+      activeToolOutputs: [output(2, 'completed'), output(1, 'running')],
+    });
+    expect(state.toolCalls).toHaveLength(2);
+    expect(state.toolCalls[0]?.name).toBe('exec_cmd');
+    expect(state.toolCalls[1]?.swarmProgress?.items.map((item) => item.state)).toEqual(['completed', 'running']);
+  });
+
   it('deduplicates replayed events within replay buffer on short disconnect', async () => {
     const seen: Array<{ id?: number; event: string }> = [];
     const reconcileReasons: string[] = [];
