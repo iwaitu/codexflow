@@ -6,12 +6,15 @@ using System.Collections.Concurrent;
 using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using CodexFlow.Application;
 using CodexFlow.Core.Abstractions;
 using CodexFlow.Core.Agents;
+using CodexFlow.Core.Agents.Tools;
 using CodexFlow.Core.Execution;
 using CodexFlow.Core.Gateway;
 using CodexFlow.Core.Models;
 using CodexFlow.Core.Planning.Artifacts;
+using CodexFlow.Core.Skills;
 using CodexFlow.Gateway;
 using CodexFlow.Local;
 using CodexFlow.Orchestration.Hosting;
@@ -32,6 +35,103 @@ public sealed class GatewayDailyToolsSurfaceTests : IDisposable
         {
             LocalExecutionService.TryDeleteDirectory(_root);
         }
+    }
+
+    [Fact]
+    public async Task SwarmDelegation_ReturnsSuccessfulArtifactAndFailedTaskToMainSession()
+    {
+        const string skillCallId = "swarm-skill";
+        const string callId = "swarm-call";
+        const string successTask = "独立分析成本。";
+        const string failedTask = "独立分析风险。";
+        var subAgentRequests = new ConcurrentQueue<LLMExecutionRequest>();
+        string? skillOutput = null;
+        string? swarmOutput = null;
+        var fakeExecutor = new FakeStreamingLlmExecutor((request, _) =>
+        {
+            var toolNames = (request.Options?.Tools ?? []).OfType<AIFunction>().Select(tool => tool.Name);
+            if (request.Caller == nameof(DailySwarm))
+            {
+                subAgentRequests.Enqueue(request);
+                return request.Messages[1].Text == successTask
+                    ? [new ChatResponseUpdate(ChatRole.Assistant, "成本集中在人工复核。")]
+                    : throw new InvalidOperationException("Simulated model failure");
+            }
+
+            var toolResults = request.Messages.SelectMany(message => message.Contents).OfType<FunctionResultContent>().ToArray();
+            var toolResult = toolResults.FirstOrDefault(result => result.CallId == callId);
+            if (toolResult is not null)
+            {
+                swarmOutput = toolResult.Result?.ToString();
+                return [new ChatResponseUpdate(ChatRole.Assistant, "已汇总。")];
+            }
+
+            Assert.Contains(DailySwarm.ToolName, toolNames);
+            var skillResult = toolResults.FirstOrDefault(result => result.CallId == skillCallId);
+            if (skillResult is null)
+            {
+                return
+                [
+                    new ChatResponseUpdate(ChatRole.Assistant,
+                    [
+                        new FunctionCallContent(skillCallId, ReadBuiltInSkillTool.ToolName,
+                            new Dictionary<string, object?> { ["name"] = BuiltInSkills.SwarmSubAgent })
+                    ])
+                ];
+            }
+
+            skillOutput = skillResult.Result?.ToString();
+            return
+            [
+                new ChatResponseUpdate(ChatRole.Assistant,
+                [
+                    new FunctionCallContent(callId, DailySwarm.ToolName,
+                        new Dictionary<string, object?> { ["tasks"] = new[] { successTask, failedTask } })
+                ])
+            ];
+        });
+
+        await using var host = await StartGatewayHostAsync(fakeExecutor, planPermissionModeEnabled: false);
+        using var scope = host.Services.CreateScope();
+        var chatStore = scope.ServiceProvider.GetRequiredService<IChatService>();
+        var sessionId = await chatStore.CreateSession(LocalUser.Id, "Swarm", SessionWorkMode.Daily);
+        var processor = scope.ServiceProvider.GetRequiredService<IGatewayMessageProcessor>();
+        await processor.ProcessAsync(
+            new GatewayMessage
+            {
+                Source = GatewayMessageSource.UserChat,
+                SessionId = sessionId,
+                UserId = LocalUser.Id,
+                Content = "用 Swarm 子代理并行分析成本和风险。"
+            },
+            _ => ValueTask.CompletedTask,
+            TestContext.Current.CancellationToken);
+
+        Assert.Contains(BuiltInSkills.All, skill => skill.Id == BuiltInSkills.SwarmSubAgent);
+        Assert.Contains(DailySwarm.ToolName, skillOutput, StringComparison.Ordinal);
+        Assert.Equal(2, subAgentRequests.Count);
+        Assert.All(subAgentRequests, request =>
+        {
+            Assert.Null(request.Session);
+            Assert.Empty(request.Options!.Tools ?? []);
+            Assert.Collection(request.Messages,
+                system => Assert.Equal(ChatRole.System, system.Role),
+                user => Assert.Equal(ChatRole.User, user.Role));
+        });
+
+        Assert.NotNull(swarmOutput);
+        using var document = JsonDocument.Parse(swarmOutput);
+        using var unwrapped = document.RootElement.ValueKind == JsonValueKind.String
+            ? JsonDocument.Parse(document.RootElement.GetString()!)
+            : null;
+        var replies = (unwrapped ?? document).RootElement;
+        var completed = replies[0].GetProperty("result").GetProperty("task");
+        var failed = replies[1].GetProperty("result").GetProperty("task");
+        Assert.Equal("TASK_STATE_COMPLETED", completed.GetProperty("status").GetProperty("state").GetString());
+        Assert.Equal("TASK_STATE_FAILED", failed.GetProperty("status").GetProperty("state").GetString());
+        Assert.Equal("成本集中在人工复核。",
+            completed.GetProperty("artifacts")[0].GetProperty("parts")[0].GetProperty("text").GetString());
+        Assert.NotEqual(completed.GetProperty("contextId").GetString(), failed.GetProperty("contextId").GetString());
     }
 
     [Fact]
@@ -195,6 +295,7 @@ public sealed class GatewayDailyToolsSurfaceTests : IDisposable
         Assert.Contains("fetch_webpage", capturedRound1Tools!, StringComparer.OrdinalIgnoreCase);
         Assert.Contains("glob", capturedRound1Tools!, StringComparer.OrdinalIgnoreCase);
         Assert.Contains("user_learn_preference", capturedRound1Tools!, StringComparer.OrdinalIgnoreCase);
+        Assert.DoesNotContain(DailySwarm.ToolName, capturedRound1Tools!, StringComparer.OrdinalIgnoreCase);
         Assert.DoesNotContain("write_file", capturedRound1Tools!, StringComparer.OrdinalIgnoreCase);
         Assert.DoesNotContain("delete_file", capturedRound1Tools!, StringComparer.OrdinalIgnoreCase);
         Assert.DoesNotContain("apply_patch", capturedRound1Tools!, StringComparer.OrdinalIgnoreCase);
@@ -256,6 +357,7 @@ public sealed class GatewayDailyToolsSurfaceTests : IDisposable
         var rounds = toolsPerRound.ToArray();
         Assert.True(rounds.Length >= 2);
         Assert.Contains("spawn_worker", rounds[0], StringComparer.OrdinalIgnoreCase);
+        Assert.All(rounds, names => Assert.DoesNotContain(DailySwarm.ToolName, names, StringComparer.OrdinalIgnoreCase));
         Assert.NotNull(searchOutput);
         using var envelope = JsonDocument.Parse(searchOutput);
         using var output = JsonDocument.Parse(envelope.RootElement.GetProperty("output").GetString()!);

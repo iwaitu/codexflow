@@ -36,6 +36,7 @@ internal static class RuntimeToolTimeouts
         {
             "run_shell" => DailyShell,
             "run_business_skill" => BusinessSkillRun,
+            "swarm_delegate" => TimeSpan.FromMinutes(2),
             "browser_request_takeover" => BrowserTakeover,
             "browser_act" or "browser_navigate" or "browser_tabs" or "browser_evaluate" => BrowserInteractive,
             "computer_request_takeover" => ComputerTakeover,

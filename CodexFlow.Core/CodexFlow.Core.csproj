@@ -55,6 +55,7 @@
     <EmbeddedResource Include="Skills/frontend-browser-debug/SKILL.md" LogicalName="CodexFlow.Skills.frontend-browser-debug.SKILL.md" />
     <EmbeddedResource Include="Skills/desktop-control/SKILL.md" LogicalName="CodexFlow.Skills.desktop-control.SKILL.md" />
     <EmbeddedResource Include="Skills/skill-creator/SKILL.md" LogicalName="CodexFlow.Skills.skill-creator.SKILL.md" />
+    <EmbeddedResource Include="Skills/swarm-sub-agent/SKILL.md" LogicalName="CodexFlow.Skills.swarm-sub-agent.SKILL.md" />
   </ItemGroup>
 
 </Project>
