@@ -44,7 +44,7 @@ internal sealed class DailySwarm(ILLMExecutor executor, ILogger logger)
         for (var i = 0; i < tasks.Length; i++)
         {
             var label = labels.Length == tasks.Length ? labels[i] : string.Empty;
-            items.Add(new JsonObject
+            items.Add((JsonNode)new JsonObject
             {
                 ["label"] = !string.IsNullOrWhiteSpace(label) && label.Length <= 36 && !label.Any(char.IsControl) &&
                     !label.Contains('\u2028') && !label.Contains('\u2029') ? label.Trim() : string.Empty,
