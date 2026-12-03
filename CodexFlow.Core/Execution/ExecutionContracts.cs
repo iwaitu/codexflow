@@ -326,7 +326,10 @@ public sealed record IsolatedSessionOptions(
     IReadOnlyList<string>? EvidenceGlobs = null,
     bool PinToBaseCommit = false,
     IReadOnlyList<IsolatedInputDirectory>? Inputs = null,
-    GuestGitMode GuestGit = GuestGitMode.None);
+    GuestGitMode GuestGit = GuestGitMode.None)
+{
+    public bool CandidateSourceOnly { get; init; }
+}
 
 public enum GuestGitMode
 {

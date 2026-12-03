@@ -324,6 +324,26 @@ public class PinnedCommitSnapshotTests : IDisposable
     }
 
     [Fact]
+    public void CandidateSnapshotSkipsSensitiveBlobsBeforeReadingAndRetainsOrdinarySource()
+    {
+        Init();
+        // A deliberately absent object ensures that even attempting to read a protected blob would fail.
+        var missing = new string('a', 40);
+        foreach (var path in new[] { ".env", "dir/.ENV.local", "private.key", "test-env.js", ".npmrc", "a/credentials.json", ".ssh/id_rsa", "host.token" })
+            Git($"update-index --add --cacheinfo 100644,{missing},{path}");
+        var safe = Git("rev-parse HEAD:a.txt");
+        foreach (var path in new[] { "src/tokenizer.ts", "src/CredentialProvider.js", "MP_verify_public.txt" })
+            Git($"update-index --add --cacheinfo 100644,{safe},{path}");
+        var tree = Git("write-tree --missing-ok");
+        var commit = Git($"commit-tree {tree} -p HEAD -m candidate");
+        var snap = PinnedCommitSnapshotBuilder.Build(_repo, commit, Path.Combine(_out, "safe.tar"), new(), "git", true);
+        Assert.Equal(6, snap.Baseline.Count);
+        Assert.Contains("src/tokenizer.ts", snap.Baseline.Keys);
+        Assert.Contains("src/CredentialProvider.js", snap.Baseline.Keys);
+        Assert.Contains("MP_verify_public.txt", snap.Baseline.Keys);
+    }
+
+    [Fact]
     public void Pinned_ShouldIgnoreReplaceRefs()
     {
         var sha = Init();

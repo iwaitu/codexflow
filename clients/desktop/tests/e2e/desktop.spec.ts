@@ -49,6 +49,49 @@ test('consecutive tool calls keep the visible reply anchored', async () => {
   }
 });
 
+for (const expanded of [false, true]) {
+  test(`a background job finishes on its original ${expanded ? 'expanded' : 'collapsed'} card while the next reply stays anchored`, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'codexflow-job-card-'));
+    const app = await electron.launch({
+      args: [resolve(currentDir, '../../out/main/index.js'), `--user-data-dir=${join(root, 'profile')}`],
+      env: {
+        ...process.env,
+        CODEXFLOW_BACKEND_BIN: resolve(currentDir, 'mock-backend.mjs'),
+        CODEXFLOW_DATA_DIR: join(root, 'host-data'),
+        MOCK_BACKGROUND_JOB_TURNS: '1',
+        MOCK_JOB_DELAY_MS: '2500',
+      },
+    });
+    try {
+      const page = await app.firstWindow();
+      const input = page.locator('textarea').first();
+      await input.fill('派发目录核查');
+      await input.press('Enter');
+      const card = page.getByTestId('background-job-card');
+      await expect(card).toContainText(/运行|执行中/);
+      if (expanded) await card.getByRole('button', { expanded: false }).click();
+      await input.fill('继续下一轮核查');
+      await input.press('Enter');
+      const marker = page.getByText('第二轮正文观察点', { exact: true });
+      await expect(marker).toBeInViewport();
+      const top = (await marker.boundingBox())!.y;
+      await expect(card).toContainText('完成');
+      expect(Math.abs((await marker.boundingBox())!.y - top)).toBeLessThanOrEqual(1);
+      await expect(page.getByTestId('turn-tool-dock')).toBeVisible();
+      await expect(page.getByText('后台结果摘要', { exact: true })).toHaveCount(0);
+      await expect(page.getByTestId('turn-tool-dock')).toHaveCount(0);
+      await page.reload();
+      await expect(card).toHaveCount(1);
+      await expect(card).toContainText('完成');
+      const original = page.locator('[data-index]').filter({ hasText: '已派发目录核查' });
+      await expect(original.getByTestId('background-job-card')).toHaveCount(1);
+    } finally {
+      await app.close();
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+}
+
 test('The execution plan stays below the overview and remains accessible in a narrow window', async () => {
   const tempRoot = mkdtempSync(join(tmpdir(), 'codexflow-e2e-layout-'));
   const mainEntry = resolve(currentDir, '../../out/main/index.js');

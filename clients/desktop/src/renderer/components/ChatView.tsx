@@ -6,6 +6,7 @@ import type { PlanModeExitRequestState, SessionWorkMode } from '../lib/apiClient
 import { applyCssHighlightsForSearch, clearCssHighlightsForSearch, findSessionSearchMatches, visibleThinkingContent } from '../lib/chatSearch';
 import type { UiMessage, UiPendingApproval, UiToolCall } from '../lib/sessionRecovery';
 import { BrowserApprovalCard } from './BrowserApprovalCard';
+import { BackgroundJobCard } from './BackgroundJobCard';
 import { BusinessSkillApprovalCard } from './BusinessSkillApprovalCard';
 import { ChatTurnNavigation, collectChatTurns } from './ChatTurnNavigation';
 import { ComputerApprovalCard } from './ComputerApprovalCard';
@@ -205,6 +206,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, [messages.length, virtualizer]);
 
   const swarmProgress = toolCalls.find((tool) => tool.swarmProgress)?.swarmProgress;
+  const backgroundJobs = toolCalls.find(tool => tool.jobIds?.length);
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (
@@ -230,7 +232,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
     el.scrollTop = el.scrollHeight;
   };
 
-  const activeToolCalls = toolCalls.filter((tool) => !tool.swarmProgress && (tool.status === 'called' || tool.status === 'running'));
+  const activeToolCalls = toolCalls.filter((tool) => !tool.swarmProgress && !tool.jobIds?.length && (tool.status === 'called' || tool.status === 'running'));
   const thinkingContent = visibleThinkingContent(streamingThinking);
 
   return (
@@ -503,12 +505,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
               )}
               {streamingContent ? (
                 <MarkdownRenderer content={streamingContent} />
-              ) : !swarmProgress && (
+              ) : !swarmProgress && !backgroundJobs && (
                 <span className="text-xs text-slate-400">正在处理请求...</span>
               )}
               {swarmProgress && (
                 <div className={streamingContent ? 'mt-2' : undefined}>
                   <SwarmProgressCard key={swarmProgress.batchId} progress={swarmProgress} />
+                </div>
+              )}
+              {backgroundJobs?.jobIds && (
+                <div className={streamingContent ? 'mt-2' : undefined}>
+                  <BackgroundJobCard key={backgroundJobs.key} jobIds={backgroundJobs.jobIds} />
                 </div>
               )}
             </div>

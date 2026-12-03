@@ -564,6 +564,10 @@ public sealed class PlanTaskDispatchService(
             ExtractResultNotes(resultPayloadJson),
             ct).ConfigureAwait(false);
 
+        if ((bool?)payload?["singleTaskOnly"] == true)
+            return new PlanTaskDispatchResult(PlanTaskDispatchStatus.NoActionableTask,
+                $"已完成单项任务 {completedJob.TaskId}。后续任务等待用户指令。", completedJob.TaskId, JobId: completedJob.JobId);
+
         var result = await DispatchNextAsync(
             new PlanTaskDispatchRequest(
                 completedJob.SessionId!,

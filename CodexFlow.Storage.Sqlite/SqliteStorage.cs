@@ -42,6 +42,7 @@ public static class SqliteStorage
         services.AddScoped<IJobStore, SqliteJobStore>();
         services.AddScoped<IJobOutcomeStore, SqliteJobOutcomeStore>();
         services.AddScoped<IWorkerJobStore, SqliteWorkerJobStore>();
+        services.AddScoped<ICandidateCheckStore, SqliteCandidateCheckStore>();
         services.AddScoped<IJobReadStore, SqliteJobReadStore>();
         services.AddScoped<IJobRunnerStore, SqliteJobRunnerStore>();
         services.AddScoped<IOutboxStore, SqliteOutboxStore>();

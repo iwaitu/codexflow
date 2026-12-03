@@ -67,10 +67,18 @@ internal sealed record GatewayToolHistoryEnvelope(
     internal static bool RecordOutput(List<GatewayChannelToolOutputSnapshot> outputs,
         GatewayChannelToolOutputSnapshot output, int limit)
     {
-        if (IsSwarmBatch(output.Tool, output.CommandTaskId))
+        var jobCount = TurnBackgroundJobs.CountIds(output.Tool, output.CommandTaskId, output.Stdout);
+        if (output.Tool == TurnBackgroundJobs.Tool && jobCount == 0) return false;
+        if (jobCount > 0 || IsSwarmBatch(output.Tool, output.CommandTaskId))
         {
             var previous = outputs.FindIndex(row => row.CommandTaskId == output.CommandTaskId && row.Tool == output.Tool);
-            if (previous >= 0) outputs.RemoveAt(previous);
+            if (previous >= 0)
+            {
+                var existing = outputs[previous];
+                if (jobCount > 0 && TurnBackgroundJobs.CountIds(existing.Tool, existing.CommandTaskId, existing.Stdout) >= jobCount)
+                    return true;
+                outputs.RemoveAt(previous);
+            }
             outputs.Insert(0, output);
             if (outputs.Count <= limit) return true;
             outputs.RemoveAt(limit);

@@ -126,6 +126,11 @@ public sealed class DockerIsolatedExecutionService : IIsolatedExecutionService, 
             return Refuse(ExecutionDecision.Deny(ExecutionReasonCodes.ImageUnavailable, $"Image '{options.Image}' is not in the allowed image list."));
         }
 
+        if (options.CandidateSourceOnly && (!options.PinToBaseCommit || !options.StageWorkspace))
+        {
+            return Refuse(ExecutionDecision.Deny(ExecutionReasonCodes.InvalidRequest, "A candidate check requires a staged pinned commit."));
+        }
+
         if (options.PinToBaseCommit && !PinnedCommitSnapshotBuilder.IsFullCommitId(context.BaseCommit))
         {
             return Refuse(ExecutionDecision.Deny(ExecutionReasonCodes.InvalidTrustedContext, "PinToBaseCommit requires a full BaseCommit object id in the trusted context."));
@@ -145,7 +150,7 @@ public sealed class DockerIsolatedExecutionService : IIsolatedExecutionService, 
         var inspect = await _docker.RunAsync(new DockerInvocation(["image", "inspect", "--format", "{{.Id}}", options.Image!]) { Timeout = TimeSpan.FromSeconds(30) }, ct).ConfigureAwait(false);
         if (inspect.ExitCode != 0)
         {
-            if (!_options.PullMissingImages)
+            if (!_options.PullMissingImages || options.CandidateSourceOnly)
             {
                 return Refuse(ExecutionDecision.Unavailable(ExecutionReasonCodes.ImageUnavailable, $"Image '{options.Image}' is not present locally and pulling is disabled."));
             }
@@ -185,7 +190,7 @@ public sealed class DockerIsolatedExecutionService : IIsolatedExecutionService, 
                 }
 
                 return options.PinToBaseCommit
-                    ? PinnedCommitSnapshotBuilder.Build(context.WorkspaceRoot, context.BaseCommit!, tarPath, limits)
+                    ? PinnedCommitSnapshotBuilder.Build(context.WorkspaceRoot, context.BaseCommit!, tarPath, limits, "git", options.CandidateSourceOnly)
                     : WorkspaceSnapshotBuilder.Build(context.WorkspaceRoot, tarPath, limits);
             }, ct).ConfigureAwait(false);
         }
@@ -207,7 +212,10 @@ public sealed class DockerIsolatedExecutionService : IIsolatedExecutionService, 
         GuestGitInfo? guestGitInfo = null;
         try
         {
-            var create = await _docker.RunAsync(new DockerInvocation(BuildCreateArgs(handle, options.Image!, context, _options, InstanceId, HostLabel, snapshot.TotalBytes, StoreId, options.GuestGit != GuestGitMode.None)) { Timeout = TimeSpan.FromSeconds(60) }, ct).ConfigureAwait(false);
+            var cacheOptions = options.CandidateSourceOnly ? new IsolationOptions { NpmCacheHostPath = _options.NpmCacheHostPath } : _options;
+            var args = BuildCreateArgs(handle, options.CandidateSourceOnly ? imageId : options.Image!, context, cacheOptions, InstanceId, HostLabel, snapshot.TotalBytes, StoreId, options.GuestGit != GuestGitMode.None);
+            if (options.CandidateSourceOnly) args = ["create", "--pull=never", .. args.Skip(1)];
+            var create = await _docker.RunAsync(new DockerInvocation(args) { Timeout = TimeSpan.FromSeconds(60) }, ct).ConfigureAwait(false);
             if (create.ExitCode != 0)
             {
                 DeleteDir(stagingDir);

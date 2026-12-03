@@ -132,6 +132,14 @@ namespace CodexFlow.Services.Background
             {
                 _jobSignal.Pulse();
             }
+            try
+            {
+                await TurnBackgroundJobs.RecordCreationAsync(sessionId, jobType, job.JobId).ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "Could not publish the chat association for persisted job {JobId}", job.JobId);
+            }
             return job.JobId;
         }
 
@@ -162,10 +170,28 @@ namespace CodexFlow.Services.Background
         /// that cannot change the outcome (a failure the host decides deterministically, the same failure twice, too many retries) is refused
         /// with the reason, leaving the job as it was.
         /// </summary>
-        public async Task<RetryOutcome> RetryJobDetailedAsync(string jobId, string? guidance = null)
+        public Task<RetryOutcome> RetryJobDetailedAsync(string jobId, string? guidance = null)
+            => RetryCoreAsync(jobId, guidance, null, null);
+
+        public Task<RetryOutcome> RetrySingleTaskAsync(string jobId, string? guidance, int expectedAttempt, string requestId)
+            => RetryCoreAsync(jobId, guidance, expectedAttempt, requestId);
+
+        private async Task<RetryOutcome> RetryCoreAsync(string jobId, string? guidance, int? expectedAttempt, string? requestId)
         {
             var job = await _store.FindAsync(jobId);
             if (job == null) return new RetryOutcome(BackgroundJobCommandResult.NotFound);
+            JObject? payload = string.IsNullOrWhiteSpace(job.PayloadJson) ? new JObject() : WorkerProjectionHelpers.ParseJson(job.PayloadJson);
+            var history = payload?["failureHistory"] as JArray ?? new JArray();
+            if (requestId is not null)
+            {
+                if (expectedAttempt is null or < 0 || requestId.Length is 0 or > 128 || string.IsNullOrWhiteSpace(requestId) ||
+                    requestId.Any(char.IsControl) || guidance?.Length > 4000 || payload is null)
+                    return new RetryOutcome(BackgroundJobCommandResult.Conflict, "invalid_retry_request", "本次重试缺少有效的尝试编号或请求标识，或指导超过 4000 字。");
+                if (history.OfType<JObject>().Any(h => (string?)h["requestId"] == requestId))
+                    return new RetryOutcome(BackgroundJobCommandResult.NoOp, "request_already_applied", "这次重试已经提交。");
+                if (job.Attempt != expectedAttempt)
+                    return new RetryOutcome(BackgroundJobCommandResult.Conflict, "attempt_changed", "作业已进入另一次运行，请刷新后再操作。");
+            }
 
             var uncommittedCompletion = job.Status == BackgroundJobStatus.Completed &&
                 WorkerJobTypes.TryResolveWorkerType(job.JobType, out var completedType) && completedType == WorkerType.Forge &&
@@ -177,21 +203,16 @@ namespace CodexFlow.Services.Background
                     $"作业当前状态是 {job.Status}，只有 Failed / FailedRecoveryNeeded / Cancelled 的作业可以重试。");
             }
 
-            JObject? payload;
-            try { payload = JObject.Parse(string.IsNullOrWhiteSpace(job.PayloadJson) ? "{}" : job.PayloadJson); }
-            catch (JsonException) { payload = null; }
-
             var detailCode = uncommittedCompletion ? "artifact_commit_failed" : ReadFailureCode(job.ResultPayloadJson);
             var message = uncommittedCompletion ? "上次报告的改动未写入提交。" :
                 Truncate(job.ErrorMessage ?? ReadFailureMessage(job.ResultPayloadJson) ?? string.Empty, MaxFailureMessageChars);
             var failureText = string.IsNullOrEmpty(detailCode) ? message : $"{detailCode}：{message}";
-            var history = payload?["failureHistory"] as JArray ?? new JArray();
 
             var failure = JobFailureClassifier.Classify(job.ErrorMessage, job.ResultPayloadJson);
             var isForge = WorkerJobTypes.TryResolveWorkerType(job.JobType, out var workerType) && workerType == WorkerType.Forge;
             var recheckOwnership = failure.CanRecheckRepositoryOwnership && isForge;
             var recheckWorkspace = isForge && failure.CanRecheckWorkspace;
-            if (isForge && payload?["planArtifactId"]?.Value<string>() is { Length: > 0 } &&
+            if ((isForge || requestId is not null) && payload?["planArtifactId"]?.Value<string>() is { Length: > 0 } &&
                 !await CanRetryBoundPlanTaskAsync(job, payload).ConfigureAwait(false))
             {
                 return new RetryOutcome(BackgroundJobCommandResult.Conflict, "stale_plan_task_job",
@@ -242,14 +263,17 @@ namespace CodexFlow.Services.Background
 
             if (payload != null)
             {
-                history.Add(new JObject
+                var failureEntry = new JObject
                 {
                     ["attempt"] = job.Attempt,
                     ["detailCode"] = detailCode,
                     ["message"] = message,
                     ["at"] = (job.FinishedAtUtc ?? DateTime.UtcNow).ToString("O")
-                });
+                };
+                if (requestId is not null) failureEntry["requestId"] = requestId;
+                history.Add(failureEntry);
                 payload["failureHistory"] = history;
+                if (requestId is not null) payload["singleTaskOnly"] = true;
 
                 if (payload["prompt"]?.Value<string>() is { } prompt)
                 {

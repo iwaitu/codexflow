@@ -377,7 +377,7 @@ describe('Security boundary & MVP interactive cards', () => {
         }}
         executionBackend="Local"
         controlPlaneAvailable
-        onSubmitted={vi.fn()}
+        onRefreshPlan={vi.fn()}
       />,
     );
 
@@ -419,7 +419,7 @@ describe('Security boundary & MVP interactive cards', () => {
         }}
         executionBackend="Local"
         controlPlaneAvailable
-        onSubmitted={vi.fn()}
+        onRefreshPlan={vi.fn()}
       />,
     );
 
@@ -438,7 +438,7 @@ describe('Security boundary & MVP interactive cards', () => {
     installMockBridge({ submitPlanChatAction: submitPlan });
     const target = document.createElement('div');
     document.body.append(target);
-    const onSubmitted = vi.fn();
+    const onRefreshPlan = vi.fn();
     const plan: SessionPlan = {
       planArtifactId: 'plan-9', version: '2', markdownHash: 'hash-abc', writeScopeHash: 'scope-abc',
       status: 'ReadyForApproval', goal: 'Fix', markdown: '# Plan', tasks: [], hostRefusal: null,
@@ -448,7 +448,7 @@ describe('Security boundary & MVP interactive cards', () => {
       const [dismissed, dismiss] = React.useState(false);
       return <PlanApprovalCard
         sessionId="sess-1" conversationId="conv-1" plan={plan} executionBackend="Local"
-        controlPlaneAvailable onSubmitted={onSubmitted}
+        controlPlaneAvailable onRefreshPlan={onRefreshPlan}
         approvalPromptTarget={visible && !dismissed ? target : null}
         onDismissApprovalPrompt={() => dismiss(true)}
       />;
@@ -469,11 +469,46 @@ describe('Security boundary & MVP interactive cards', () => {
           writeScopeHash: 'scope-abc', startExecution: true,
         }),
       }));
-      expect(onSubmitted).toHaveBeenCalledOnce();
-      expect(screen.queryByRole('region', { name: '计划待审批' })).toBeNull();
+      expect(onRefreshPlan).toHaveBeenCalledOnce();
+      expect(screen.getByRole('region', { name: '计划待审批' })).toBeVisible();
     } finally {
       target.remove();
     }
+  });
+
+  it('waits for confirmed plan-mode exit and retries a failed approval without exiting again', async () => {
+    const submit = vi.fn()
+      .mockRejectedValueOnce(new Error('连接中断'))
+      .mockResolvedValue({ ok: true, status: 202 });
+    installMockBridge({ submitPlanChatAction: submit });
+    const exit = vi.fn().mockResolvedValueOnce('模式版本已变更').mockResolvedValueOnce(null);
+    const plan: SessionPlan = {
+      planArtifactId: 'plan-1', version: '1', markdownHash: 'sha', writeScopeHash: 'scope',
+      status: 'ReadyForApproval', markdown: '# Plan', goal: 'one change', tasks: [], hostRefusal: null,
+      updatedAtUtc: '2026-12-03T00:00:00Z',
+    };
+    function Card() {
+      const [readOnly, setReadOnly] = React.useState(true);
+      return <PlanApprovalCard sessionId="s" conversationId="c" plan={plan} executionBackend="Local"
+        controlPlaneAvailable onRefreshPlan={vi.fn()} exitPlanModeForExecution={readOnly ? async id => {
+          const error = await exit(id);
+          if (!error) setReadOnly(false);
+          return error;
+        } : undefined} />;
+    }
+    render(<Card />);
+    const button = screen.getByRole('button', { name: '退出只读模式并批准执行' });
+    await act(async () => { fireEvent.click(button); fireEvent.click(button); });
+    expect(exit).toHaveBeenCalledTimes(1);
+    expect(submit).not.toHaveBeenCalled();
+    expect(screen.getByText('模式版本已变更')).toBeVisible();
+    await act(async () => { fireEvent.click(button); });
+    expect(screen.getByText('连接中断')).toBeVisible();
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: '批准并执行' })); });
+    expect(exit).toHaveBeenCalledTimes(2);
+    expect(submit).toHaveBeenCalledTimes(2);
+    expect(submit.mock.calls[1]![0].structuredAction).toEqual(submit.mock.calls[0]![0].structuredAction);
+    expect(submit.mock.calls[1]![0].structuredAction.writeScopeHash).toBe('scope');
   });
 
   it('requires fresh dependency remediation consent for a revised plan', async () => {
@@ -485,7 +520,7 @@ describe('Security boundary & MVP interactive cards', () => {
     };
     const card = (nextPlan: SessionPlan) => (
       <PlanApprovalCard sessionId="sess-1" conversationId="conv-1" plan={nextPlan} executionBackend="Docker"
-        controlPlaneAvailable onSubmitted={vi.fn()} />
+        controlPlaneAvailable onRefreshPlan={vi.fn()} />
     );
     const { rerender } = render(card(plan));
     expect(screen.getByRole('checkbox')).not.toBeChecked();
@@ -553,7 +588,7 @@ describe('Security boundary & MVP interactive cards', () => {
         jobs={[...history, latest, oldFailure]}
         executionBackend="Docker"
         controlPlaneAvailable
-        onSubmitted={vi.fn()}
+        onRefreshPlan={vi.fn()}
       />
     );
 

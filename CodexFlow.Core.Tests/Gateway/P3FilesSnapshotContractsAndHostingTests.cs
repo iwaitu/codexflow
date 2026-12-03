@@ -23,9 +23,12 @@ using CodexFlow.Gateway.Contracts;
 using CodexFlow.Local;
 using CodexFlow.Core.Runtime;
 using CodexFlow.Core.Telemetry;
+using CodexFlow.Gateway;
 using CodexFlow.Orchestration.Hosting;
 using CodexFlow.Orchestration.Jobs;
 using CodexFlow.Orchestration.Services;
+using CodexFlow.Orchestration.Persistence;
+using CodexFlow.Services.Background;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
@@ -279,6 +282,46 @@ public sealed class P3FilesSnapshotContractsAndHostingTests : IDisposable
     }
 
     [Fact]
+    public async Task TaskOutcomeHistory_ShowsAssistantRepliesAndGenuineUserTurns_InHistoryAndSnapshot()
+    {
+        await using var host = await P3TestHost.StartAsync(_root, Path.Combine(_root, "global", "appsettings.json"),
+            ExecutionBackend.Local, ExecutionPermissionMode.Ask);
+        using var client = host.CreateNormalClient();
+        using var scope = host.Services.CreateScope();
+        var chat = scope.ServiceProvider.GetRequiredService<IChatService>();
+        var store = scope.ServiceProvider.GetRequiredService<IConversationMessageStore>();
+        var session = await chat.CreateSession(LocalUser.Id, "worker events", SessionWorkMode.Development);
+        var conversation = await chat.CreateConversationInSession(LocalUser.Id, session, name: "Task results");
+        const string completion = "[系统] 任务 T1 执行完成";
+        var expected = new List<(string Role, string Content)>();
+        foreach (var status in new[] { "执行完成", "执行失败", "多次失败" })
+        {
+            var boundary = $"[系统] 任务 T1 {status}";
+            var reply = $"历史总结 {status}";
+            await store.AppendAsync(LocalUser.Id, "codex-v2", new Domain.Chat.IvilsonChatMessage
+            {
+                ConversationId = conversation, UserContent = boundary, AiContent = reply
+            });
+            expected.Add(("assistant", reply));
+        }
+        await chat.AddMessage(LocalUser.Id, conversation, "", "新的任务总结", 0, "codex-v2", systemPrompt: completion);
+        expected.Add(("assistant", "新的任务总结"));
+        foreach (var input in new[] { completion, completion + " 是什么意思？" })
+        {
+            await chat.AddMessage(LocalUser.Id, conversation, input, "用户提问的回答", 0, "codex-v2");
+            expected.Add(("user", input));
+            expected.Add(("assistant", "用户提问的回答"));
+        }
+        var ct = TestContext.Current.CancellationToken;
+        var snapshot = await client.GetFromJsonAsync<SessionSnapshotDto>(
+            $"/api/gateway/session/{session}/snapshot?conversationId={conversation}", ct);
+        var history = await client.GetFromJsonAsync<JsonElement>($"/api/gateway/history/{conversation}", ct);
+        Assert.Equal(expected, snapshot!.Messages.Select(m => (m.Role, m.Content)));
+        Assert.Equal(expected, history.EnumerateArray().Select(m =>
+            (m.GetProperty("role").GetString()!, m.GetProperty("content").GetString()!)));
+    }
+
+    [Fact]
     public async Task BrowserSse_PublishesPreviewAndApprovalWithDesktopFieldNames()
     {
         await using var host = await P3TestHost.StartAsync(
@@ -527,6 +570,8 @@ public sealed class P3FilesSnapshotContractsAndHostingTests : IDisposable
         var batchId = "swarm:" + Guid.NewGuid().ToString("N");
         const string progress = """{"kind":"swarm_progress","version":1,"seq":3,"items":[{"label":"Time","state":"completed"},{"label":"Seats","state":"completed"}]}""";
         var swarm = new GatewayChannelToolOutputSnapshot("swarm_delegate", batchId, progress, null, false, null);
+        var jobLinks = new GatewayChannelToolOutputSnapshot("background_jobs", "jobs:" + Guid.NewGuid().ToString("N"),
+            JsonSerializer.Serialize(new[] { Ulid.NewUlid().ToString() }), null, false, null);
         var logs = Enumerable.Range(0, 45).Select(i =>
             new GatewayChannelToolOutputSnapshot("run_shell", $"shell-{i}", new string('x', 1400), null, false, null));
         var largeHistory = JsonSerializer.Serialize(new
@@ -534,7 +579,7 @@ public sealed class P3FilesSnapshotContractsAndHostingTests : IDisposable
             results = Enumerable.Range(0, 15).Select(i => new GatewayChannelToolResultSnapshot(
                 "computer_act", $"c{i}", i != 14, i == 14 ? "window drift" : new string('x', 4200), false)),
             resultsTruncated = false,
-            outputs = logs.Append(swarm),
+            outputs = logs.Append(swarm).Append(jobLinks),
             outputsTruncated = false
         });
         await chat.AddMessageWithToolcall(LocalUser.Id, conversationId, "u", "", 0, largeHistory, "codex-v2", "", "", null);
@@ -559,9 +604,336 @@ public sealed class P3FilesSnapshotContractsAndHostingTests : IDisposable
         var conversation = await client.GetFromJsonAsync<JsonElement>($"/api/gateway/history/{conversationId}");
         var cardMessage = Assert.Single(conversation.EnumerateArray(), row => row.TryGetProperty("toolCallResult", out _));
         using var cardHistory = JsonDocument.Parse(cardMessage.GetProperty("toolCallResult").GetString()!);
-        var cardOutput = Assert.Single(cardHistory.RootElement.GetProperty("outputs").EnumerateArray());
+        var cards = cardHistory.RootElement.GetProperty("outputs").EnumerateArray().ToArray();
+        Assert.Equal(2, cards.Length);
+        var cardOutput = Assert.Single(cards, row => row.GetProperty("Tool").GetString() == "swarm_delegate");
         Assert.Equal(progress, cardOutput.GetProperty("Stdout").GetString());
+        Assert.Contains(cards, row => row.GetProperty("Stdout").GetString() == jobLinks.Stdout);
+        Assert.Contains(history.RootElement.GetProperty("outputs").EnumerateArray(), row => row.GetProperty("Stdout").GetString() == jobLinks.Stdout);
         Assert.False(cardHistory.RootElement.TryGetProperty("results", out _));
+    }
+
+    [Fact]
+    public async Task JobAssociations_IgnoreStaleScopeOtherSessionNonWorkerAndRegressiveOrMalformedSnapshot()
+    {
+        var outputs = new List<GatewayChannelToolOutputSnapshot>();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task lateCreation;
+        var ids = Enumerable.Range(0, 33).Select(_ => Ulid.NewUlid().ToString()).ToArray();
+        await using (var closedTurn = new TurnBackgroundJobs("owner", _ => throw new InvalidOperationException("Closed scope emitted")))
+        {
+            lateCreation = Task.Run(async () =>
+            {
+                await release.Task;
+                await TurnBackgroundJobs.RecordCreationAsync("owner", "ExploreWorker", ids[0]);
+            });
+        }
+        release.SetResult();
+        await lateCreation;
+        await using (var turn = new TurnBackgroundJobs("owner", evt =>
+        {
+            var p = Assert.IsType<Dictionary<string, object?>>(evt.Payload);
+            outputs.Add(new GatewayChannelToolOutputSnapshot((string)p["tool"]!, (string)p["commandTaskId"]!,
+                (string)p["stdout"]!, null, false, null));
+            return ValueTask.CompletedTask;
+        }))
+        {
+            await TurnBackgroundJobs.RecordCreationAsync("other", "ExploreWorker", ids[0]);
+            await TurnBackgroundJobs.RecordCreationAsync("owner", "not-worker", ids[0]);
+            Assert.Empty(outputs);
+            foreach (var id in ids) await TurnBackgroundJobs.RecordCreationAsync("owner", "ExploreWorker", id);
+            await TurnBackgroundJobs.RecordCreationAsync("owner", "ExploreWorker", ids[0]);
+        }
+        Assert.Equal(32, outputs.Count);
+        var final = outputs[^1];
+        Assert.Equal(ids.Take(32), JsonSerializer.Deserialize<string[]>(final.Stdout!));
+        var ordinary = new GatewayChannelToolOutputSnapshot("run_shell", "s", "output", null, false, null);
+        var retained = new List<GatewayChannelToolOutputSnapshot> { ordinary, ordinary };
+        Assert.False(GatewayToolHistoryEnvelope.RecordOutput(retained, final, 2));
+        Assert.True(GatewayToolHistoryEnvelope.RecordOutput(retained, outputs[0], 2));
+        Assert.False(GatewayToolHistoryEnvelope.RecordOutput(retained, final with { Stdout = "[\"invalid\"]" }, 2));
+        Assert.Equal(final, retained[0]);
+    }
+
+    [Theory]
+    [InlineData("请只重试 T4，沿用上次保留的候选，完成后停下。", "T4", false)]
+    [InlineData("重新验收 T4 的候选提交", "T4", true)]
+    [InlineData("复验 t7", "T7", true)]
+    [InlineData("不要重试 T4", null, false)]
+    [InlineData("请在开发模式实际重试本会话失败的 T4（上传校验）。本次只执行 T4，不启动 T5/T6。", "T4", false)]
+    [InlineData("请重新验收 T4 的候选提交", "T4", true)]
+    [InlineData("只重试 T4 和 T5", null, false)]
+    [InlineData("请只重试", null, false)]
+    [InlineData("重试 T4，不启动 T4", null, false)]
+    [InlineData("请重试 T4，先不要执行", null, false)]
+    public void SingleTaskRecoveryRecognizesExplicitActions(string input, string? id, bool recheck)
+    {
+        Assert.True(SingleTaskRecovery.TryParse(input, out var command));
+        Assert.Equal(id, command?.TaskId);
+        if (command != null) Assert.Equal(recheck, command.Recheck);
+    }
+
+    [Theory]
+    [InlineData("应该如何重试 T4？")]
+    [InlineData("重试 T4 吗")]
+    [InlineData("如果重试 T4，会怎样？")]
+    public void RecoveryQuestionsReachToolFreeDiscussion(string input)
+    {
+        Assert.True(SingleTaskRecovery.IsReadOnlyDiscussion(input));
+        Assert.False(SingleTaskRecovery.TryParse(input, out _));
+    }
+
+    [Fact]
+    public async Task SingleTaskRecoveryBindsTheReplyAndRacesThroughTheDurableRetryGate()
+    {
+        var ct = TestContext.Current.CancellationToken;
+        await using var host = await P3TestHost.StartAsync(_root, Path.Combine(_root, "jobs", "appsettings.json"),
+            ExecutionBackend.Local, ExecutionPermissionMode.Ask, configureServices: (services, cfg) =>
+            {
+                services.AddSingleton(Mock.Of<IChatClient>());
+                services.AddCodexFlowRuntime(cfg);
+                services.RemoveAll<IHostedService>();
+                services.RemoveAll<ILLMExecutor>();
+                services.AddScoped<ILLMExecutor>(_ => new SimpleStubLlmExecutor());
+            });
+        using var client = host.CreateNormalClient();
+        using var control = host.CreateControlClient();
+        using var scope = host.Services.CreateScope();
+        var sp = scope.ServiceProvider;
+        var chat = sp.GetRequiredService<IChatService>();
+        var processor = sp.GetRequiredService<IGatewayMessageProcessor>();
+        var jobs = sp.GetRequiredService<IBackgroundJobService>();
+        var session = await chat.CreateSession(LocalUser.Id, "recovery", SessionWorkMode.Development);
+        var conversation = await chat.CreateConversationInSession(LocalUser.Id, session, name: "retry");
+        const string markdown = "# 核查";
+        var hash = PlanArtifactSupport.ComputeMarkdownHash(markdown);
+        var plan = new PlanArtifact
+        {
+            Id = "recovery-plan", SessionId = session, Version = "v1", Markdown = markdown,
+            Status = PlanArtifactStatus.ReadyToExecute, Approval = new PlanApprovalRecord
+            {
+                ApprovedByUserId = LocalUser.Id, ApprovedMarkdownHash = hash, ApprovedPlanVersion = "v1"
+            }
+        };
+        plan.ReplaceTasks([new() { Id = "T1", Title = "核查", TaskType = "analysis" },
+            new() { Id = "T2", Title = "后继", TaskType = "analysis" }]);
+        var planStore = sp.GetRequiredService<IPlanArtifactStore>();
+        await planStore.SaveAsync(plan, ct);
+        await planStore.SetCurrentAsync(session, plan.Id, ct);
+        var payload = JsonSerializer.Serialize(new { planArtifactId = plan.Id, planVersion = plan.Version,
+            planHash = hash, userId = LocalUser.Id, prompt = "核查", source = "start_next_task" });
+        var id = await jobs.CreateJobAsync(session, "T1", "ExploreWorker", payload);
+        var db = sp.GetRequiredService<JobDbContext>();
+        async Task FailAsync(string reason) => await db.BackgroundJobs.Where(j => j.JobId == id)
+            .ExecuteUpdateAsync(u => u.SetProperty(j => j.Status, Domain.Jobs.BackgroundJobStatus.Failed)
+                .SetProperty(j => j.ErrorMessage, reason), ct);
+        await FailAsync("first failure");
+        Task SendAsync(string content, string key) => processor.ProcessAsync(new GatewayMessage
+        {
+            Source = GatewayMessageSource.UserChat, MessageId = key, UserId = LocalUser.Id, SessionId = session,
+            ConversationId = conversation, Content = content
+        }, _ => ValueTask.CompletedTask, ct);
+        await SendAsync("复验 T1", "inspect");
+        var inspected = (await chat.GetConversationMessages(conversation)).Last(m => m.UserContent == "复验 T1");
+        Assert.True(inspected.ToolCallResult?.Contains(id) == true, inspected.AiContent);
+        Assert.Equal(0, (await sp.GetRequiredService<IJobStore>().FindAsync(id, ct))!.Attempt);
+        await SendAsync("只重试 T1，重新清点文件。", "first");
+        var saved = (await chat.GetConversationMessages(conversation)).Last(m => m.UserContent == "只重试 T1，重新清点文件。");
+        Assert.Contains(id, saved.ToolCallResult);
+        Assert.Equal("T1 已提交重试，仅执行这一项。", saved.AiContent);
+        var original = await sp.GetRequiredService<IJobStore>().FindAsync(id, ct);
+        Assert.Equal(1, original!.Attempt);
+        var persisted = Newtonsoft.Json.Linq.JObject.Parse(original.PayloadJson);
+        Assert.True((bool?)persisted["singleTaskOnly"]);
+        Assert.Contains("重新清点文件", (string?)persisted["prompt"]);
+        var view = await client.GetFromJsonAsync<BackgroundJobDto>($"/api/jobs/{id}", ct);
+        Assert.Equal("TASK_STATE_SUBMITTED", view!.A2aTask!.Status.State);
+        Assert.Equal(session, view.A2aTask.ContextId);
+        Assert.Equal($"{id}:attempt:0", Assert.Single(view.A2aTask.ReferenceTaskIds));
+        Assert.Equal(1, view.ManualRetryCount);
+        Assert.Equal(3, view.MaxManualRetries);
+        await FailAsync("second failure");
+
+        using var replay = await control.PostAsJsonAsync($"/api/jobs/{id}/retry",
+            new { expectedAttempt = 0, requestId = "first" }, ct);
+        Assert.Equal(HttpStatusCode.OK, replay.StatusCode);
+        var responses = await Task.WhenAll(Enumerable.Range(0, 2).Select(i => control.PostAsJsonAsync(
+            $"/api/jobs/{id}/retry", new { guidance = "核查收据", expectedAttempt = 1, requestId = "race" + i }, ct)));
+        Assert.Single(responses, r => r.StatusCode == HttpStatusCode.OK);
+        Assert.Single(responses, r => r.StatusCode == HttpStatusCode.Conflict);
+        var staleEvents = new List<GatewaySseEvent>();
+        foreach (var source in new[] { GatewayMessageSource.TaskFailed, GatewayMessageSource.TaskCompleted })
+            await processor.ProcessAsync(new GatewayMessage
+            {
+                Source = source, UserId = LocalUser.Id, SessionId = session, ConversationId = conversation,
+                TaskId = "T1", Content = "<stale/>", Meta = new() { JobId = id, OutcomeAttempt = 1, RetryCount = 1 }
+            }, e => { staleEvents.Add(e); return ValueTask.CompletedTask; }, ct);
+        Assert.Empty(staleEvents);
+        await FailAsync("third failure");
+        using var third = await control.PostAsJsonAsync($"/api/jobs/{id}/retry",
+            new { expectedAttempt = 2, requestId = "third" }, ct);
+        Assert.Equal(HttpStatusCode.OK, third.StatusCode);
+        await FailAsync("fourth failure");
+        await SendAsync("只重试 T1", "limit");
+        var limit = (await chat.GetConversationMessages(conversation)).Last(m => m.UserContent == "只重试 T1");
+        Assert.Contains("3/3", limit.AiContent);
+        Assert.Contains(id, limit.ToolCallResult);
+
+        var foreign = await chat.CreateSession("another-user", "other", SessionWorkMode.Development);
+        var foreignJob = await jobs.CreateJobAsync(foreign, "T1", "ExploreWorker", payload);
+        using var forbidden = await control.PostAsJsonAsync($"/api/jobs/{foreignJob}/retry",
+            new { expectedAttempt = 0, requestId = "other" }, ct);
+        Assert.Equal(HttpStatusCode.NotFound, forbidden.StatusCode);
+        Assert.DoesNotContain(foreignJob, limit.ToolCallResult);
+
+        var completed = await sp.GetRequiredService<IJobStore>().FindAsync(id, ct);
+        completed!.Status = Domain.Jobs.BackgroundJobStatus.Completed;
+        var next = await sp.GetRequiredService<IPlanTaskDispatchService>().ContinueAfterCompletedWorkerAsync(completed, "{}", ct);
+        Assert.Equal(PlanTaskDispatchStatus.NoActionableTask, next.Status);
+        Assert.Contains("后续任务等待", next.Message);
+        Assert.Single(await sp.GetRequiredService<IJobReadStore>().ReadSessionViewsAsync(session, ct));
+    }
+
+    [Fact]
+    public async Task DevelopmentChat_AttachesOnlyWorkersCreatedByThatTurn_AcrossBothHistoryEndpoints()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var created = new List<string>();
+        var approvedJobs = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        await using var host = await P3TestHost.StartAsync(_root, Path.Combine(_root, "jobs", "appsettings.json"),
+            ExecutionBackend.Local, ExecutionPermissionMode.Ask, configureServices: (services, cfg) =>
+            {
+                services.AddSingleton(Mock.Of<IChatClient>());
+                services.AddCodexFlowRuntime(cfg);
+                services.RemoveAll<IHostedService>();
+                services.RemoveAll<ILLMExecutor>();
+                services.AddScoped<ILLMExecutor>(_ => new SimpleStubLlmExecutor());
+                services.RemoveAll<IPlanTaskDispatchService>();
+                services.AddScoped<IPlanTaskDispatchService>(sp =>
+                {
+                    var dispatcher = new Mock<IPlanTaskDispatchService>();
+                    dispatcher.Setup(d => d.DispatchNextAsync(It.IsAny<PlanTaskDispatchRequest>(), It.IsAny<CancellationToken>()))
+                        .Returns(async (PlanTaskDispatchRequest request, CancellationToken _) =>
+                        {
+                            var id = await sp.GetRequiredService<IBackgroundJobService>().CreateJobAsync(request.SessionId, "T1", "ExploreWorker", "{}");
+                            approvedJobs.Enqueue(id);
+                            return new PlanTaskDispatchResult(PlanTaskDispatchStatus.Dispatched, "started", "T1", "审查", id, "ExploreWorker");
+                        });
+                    return dispatcher.Object;
+                });
+                services.RemoveAll<IQueryRuntimeEngine>();
+                services.AddScoped<IQueryRuntimeEngine>(sp =>
+                {
+                    var jobs = sp.GetRequiredService<IBackgroundJobService>();
+                    var runtime = new Mock<IQueryRuntimeEngine>();
+                    runtime.Setup(x => x.ExecuteAsync(It.IsAny<QueryRuntimeRequest>(), It.IsAny<IQueryRuntimeEventSink>(), It.IsAny<CancellationToken>()))
+                        .Returns(async (QueryRuntimeRequest request, IQueryRuntimeEventSink sink, CancellationToken token) =>
+                        {
+                            if (!entered.Task.IsCompleted)
+                            {
+                                Assert.NotNull(request.Session);
+                                created.Add(await jobs.CreateJobAsync(request.Session.Id, null, "ExploreWorker", "{}"));
+                                entered.SetResult();
+                                await release.Task.WaitAsync(token);
+                                created.Add(await jobs.CreateJobAsync(request.Session.Id, null, "VerifyWorker", "{}"));
+                            }
+                            return await new StubRuntimeEngine(sp.GetRequiredService<ICodexGateway>(), () => 2, () => { })
+                                .ExecuteAsync(request, sink, token);
+                        });
+                    return runtime.Object;
+                });
+            });
+        using var client = host.CreateNormalClient();
+        using var scope = host.Services.CreateScope();
+        var chat = scope.ServiceProvider.GetRequiredService<IChatService>();
+        var processor = scope.ServiceProvider.GetRequiredService<IGatewayMessageProcessor>();
+        var jobs = scope.ServiceProvider.GetRequiredService<IBackgroundJobService>();
+        var session = await chat.CreateSession(LocalUser.Id, "dev", SessionWorkMode.Development);
+        var conversation = await chat.CreateConversationInSession(LocalUser.Id, session, name: "Worker associations");
+        var ct = TestContext.Current.CancellationToken;
+        const string markdown = "# 核查活动";
+        var hash = PlanArtifactSupport.ComputeMarkdownHash(markdown);
+        var plan = new PlanArtifact
+        {
+            Id = "worker-plan", SessionId = session, Version = "v1", Markdown = markdown,
+            Status = PlanArtifactStatus.Approved, Approval = new PlanApprovalRecord
+            {
+                ApprovedByUserId = LocalUser.Id, ApprovedMarkdownHash = hash, ApprovedPlanVersion = "v1"
+            }
+        };
+        await scope.ServiceProvider.GetRequiredService<IPlanArtifactStore>().SaveAsync(plan, ct);
+        using var control = host.CreateControlClient();
+        async Task SubmitPlanButtonAsync(string label)
+        {
+            using var submission = await control.PostAsJsonAsync("/api/gateway/chat", new
+            {
+                sessionId = session, conversationId = conversation, message = label,
+                structuredAction = new { action = "approve", planArtifactId = plan.Id, planVersion = plan.Version,
+                    planHash = hash, idempotencyKey = Guid.NewGuid().ToString("N"), startExecution = true }
+            }, ct);
+            Assert.Equal(HttpStatusCode.Accepted, submission.StatusCode);
+            var deadline = DateTime.UtcNow.AddSeconds(12);
+            while (true)
+            {
+                using var read = host.Services.CreateScope();
+                var rows = await read.ServiceProvider.GetRequiredService<IChatService>().GetConversationMessages(conversation);
+                if (rows.FirstOrDefault(m => m.UserContent == label) is { } row)
+                {
+                    Assert.Contains("T1", row.AiContent);
+                    Assert.Equal(new[] { approvedJobs.Last() }, CardIds(row.ToolCallResult!));
+                    return;
+                }
+                Assert.True(DateTime.UtcNow < deadline, "No persisted reply to plan button " + label);
+                await Task.Delay(40, ct);
+            }
+        }
+        Task SendAsync(string content, Func<GatewaySseEvent, ValueTask>? emit = null) => processor.ProcessAsync(new GatewayMessage
+        {
+            Source = GatewayMessageSource.UserChat, UserId = LocalUser.Id, SessionId = session,
+            ConversationId = conversation, Content = content
+        }, emit ?? (_ => ValueTask.CompletedTask), ct);
+
+        var first = SendAsync("核对物资");
+        string concurrent;
+        try
+        {
+            await entered.Task.WaitAsync(TimeSpan.FromSeconds(10), ct);
+            concurrent = await jobs.CreateJobAsync(session, null, "ExploreWorker", "{}");
+            await SubmitPlanButtonAsync("按钮：另一轮运行期间");
+        }
+        finally { release.TrySetResult(); }
+        await first;
+        var after = await jobs.CreateJobAsync(session, null, "ExploreWorker", "{}");
+        await SubmitPlanButtonAsync("按钮：当前空闲");
+        Assert.Equal(2, approvedJobs.Count);
+        await SendAsync("补充说明");
+        var snap = await client.GetFromJsonAsync<SessionSnapshotDto>($"/api/gateway/session/{session}/snapshot?conversationId={conversation}", ct);
+        var cardReplies = snap!.Messages.Where(m => m.ToolCallResult?.Contains("background_jobs") == true).ToList();
+        Assert.Equal(3, cardReplies.Count);
+        var history = await client.GetFromJsonAsync<JsonElement>($"/api/gateway/history/{conversation}", ct);
+        var expectedBatches = new[] { created.ToArray() }.Concat(approvedJobs.Select(id => new[] { id }));
+        foreach (var expected in expectedBatches)
+        {
+            var reply = Assert.Single(cardReplies, m => CardIds(m.ToolCallResult!).SequenceEqual(expected));
+            var historical = Assert.Single(history.EnumerateArray(), m => m.GetProperty("id").GetString() == reply.Id);
+            Assert.Equal(expected, CardIds(historical.GetProperty("toolCallResult").GetString()!));
+        }
+        Assert.DoesNotContain(cardReplies, m => m.ToolCallResult!.Contains(concurrent) || m.ToolCallResult.Contains(after));
+
+        static string[] CardIds(string raw)
+        {
+            using var json = JsonDocument.Parse(raw);
+            var batch = Assert.Single(json.RootElement.GetProperty("outputs").EnumerateArray(), o => o.GetProperty("Tool").GetString() == "background_jobs");
+            return JsonSerializer.Deserialize<string[]>(batch.GetProperty("Stdout").GetString()!)!;
+        }
+        await SendAsync("批准并开始执行计划。", evt => evt.Type == GatewaySseEventType.ToolOutput
+            ? throw new IOException("Simulated disconnected card subscriber")
+            : ValueTask.CompletedTask);
+        var direct = (await chat.GetConversationMessages(conversation)).Single(m => m.UserContent == "批准并开始执行计划。");
+        Assert.Equal(3, approvedJobs.Count);
+        Assert.Contains(approvedJobs.Last(), direct.ToolCallResult);
+        Assert.Contains("T1", direct.AiContent);
     }
 
     [Fact]

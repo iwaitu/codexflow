@@ -82,6 +82,49 @@ export type paths = {
         patch?: never;
         trace?: never;
     };
+    "/api/gateway/artifacts/candidate-check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/*+json": components["schemas"]["CandidateCheckRequest"];
+                    "application/json": components["schemas"]["CandidateCheckRequest"];
+                    "text/json": components["schemas"]["CandidateCheckRequest"];
+                };
+            };
+            responses: {
+                /** @description OK */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["CandidateCheckReceipt"];
+                        "text/json": components["schemas"]["CandidateCheckReceipt"];
+                        "text/plain": components["schemas"]["CandidateCheckReceipt"];
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/gateway/artifacts/verify": {
         parameters: {
             query?: never;
@@ -2480,7 +2523,13 @@ export type paths = {
                 };
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody?: {
+                content: {
+                    "application/*+json": null | components["schemas"]["JobRetryRequest"];
+                    "application/json": null | components["schemas"]["JobRetryRequest"];
+                    "text/json": null | components["schemas"]["JobRetryRequest"];
+                };
+            };
             responses: {
                 /** @description OK */
                 200: {
@@ -4935,13 +4984,23 @@ export type components = {
             summary?: string;
         };
         BackgroundJobDto: {
+            a2aTask?: null | components["schemas"]["WorkerA2aTaskDto"];
             artifactVerification?: null | components["schemas"]["BackgroundJobArtifactVerificationDto"];
+            /** Format: int32 */
+            attempt?: number | string;
+            candidateCheck?: null | components["schemas"]["CandidateCheckReceipt"];
+            candidateCommit?: null | string;
+            displayTitle?: null | string;
             failure?: null | components["schemas"]["BackgroundJobFailureDto"];
             jobId?: string;
             jobType?: string;
             latestMessage?: null | string;
             /** Format: int64 */
             latestSeq?: number | string;
+            /** Format: int32 */
+            manualRetryCount?: number | string;
+            /** Format: int32 */
+            maxManualRetries?: number | string;
             planArtifactId?: null | string;
             planHash?: null | string;
             planVersion?: null | string;
@@ -4949,6 +5008,7 @@ export type components = {
             progress?: number | string;
             recoveryNeeded?: boolean;
             recoveryReason?: null | string;
+            resultExcerpt?: null | string;
             resumeGuidance?: null | string;
             resumeStrategy?: null | string;
             resumeToken?: null | string;
@@ -5256,6 +5316,38 @@ export type components = {
             cancelled: boolean;
             sessionId: string;
             status: string;
+        };
+        CandidateCheckReceipt: {
+            /** Format: int32 */
+            attempt: number | string;
+            commit: string;
+            /** Format: date-time */
+            completedAtUtc: null | string;
+            imageId?: null | string;
+            operationId: string;
+            reason: null | string;
+            stage: string;
+            stages: components["schemas"]["CandidateCheckStage"][];
+            /** Format: date-time */
+            startedAtUtc: string;
+            status: string;
+            /** Format: int32 */
+            testCount: null | number | string;
+        };
+        CandidateCheckRequest: {
+            /** Format: int32 */
+            expectedAttempt: number | string;
+            expectedCommit: string;
+            expectedOperationId?: null | string;
+            jobId: string;
+            sessionId: string;
+        };
+        CandidateCheckStage: {
+            /** Format: int32 */
+            exitCode: null | number | string;
+            name: string;
+            outputSha256: string;
+            passed: boolean;
         };
         CapabilityDetailDto: {
             inputSchemaJson?: null | string;
@@ -5677,6 +5769,12 @@ export type components = {
         };
         /** Format: binary */
         IFormFile: string;
+        JobRetryRequest: {
+            /** Format: int32 */
+            expectedAttempt: null | number | string;
+            guidance: null | string;
+            requestId: null | string;
+        };
         JsonElement: unknown;
         ModelSettingsDto: {
             apiKeyLast4: null | string;
@@ -6336,6 +6434,7 @@ export type components = {
             conversationId: null | string;
             isRunning: boolean;
             messageId: null | string;
+            outcomeJobId?: null | string;
             partialContent?: null | string;
             partialThinking?: null | string;
         };
@@ -6488,6 +6587,32 @@ export type components = {
         VerifyForgeArtifactRequest: {
             jobId: string;
             sessionId: string;
+        };
+        WorkerA2aArtifactDto: {
+            artifactId: string;
+            name: string;
+            parts: components["schemas"]["WorkerA2aPartDto"][];
+        };
+        WorkerA2aMessageDto: {
+            contextId: string;
+            messageId: string;
+            parts: components["schemas"]["WorkerA2aPartDto"][];
+            role: string;
+            taskId: string;
+        };
+        WorkerA2aPartDto: {
+            text: string;
+        };
+        WorkerA2aStatusDto: {
+            message: null | components["schemas"]["WorkerA2aMessageDto"];
+            state: string;
+        };
+        WorkerA2aTaskDto: {
+            artifacts: components["schemas"]["WorkerA2aArtifactDto"][];
+            contextId: string;
+            id: string;
+            referenceTaskIds: string[];
+            status: components["schemas"]["WorkerA2aStatusDto"];
         };
         WorkspaceChangedFileDto: {
             /** Format: int32 */

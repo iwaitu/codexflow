@@ -49,7 +49,7 @@ namespace CodexFlow.Gateway;
 /// <summary>
 /// Processes gateway messages and emits normalized SSE events for user chat and system flows.
 /// </summary>
-public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
+public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
 {
     private const long MaxPreviewFileBytes = 200 * 1024;
     private const int MaxCompactedTaskHistoryEvents = 3;
@@ -867,15 +867,6 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
             ct).ConfigureAwait(false);
         chatMessages.Add(new ChatMessage(ChatRole.User, modelUserContent));
 
-        var directApprovalAnswer = turnPolicy.WorkMode == SessionWorkMode.Daily || turnPolicy.PlanModeActive
-            ? null
-            : await TryHandleDirectPlanApprovalStartAsync(
-                message,
-                session,
-                workspacePath: session?.WorkspacePath ?? string.Empty,
-                emit,
-                ct).ConfigureAwait(false);
-
         string answer;
         bool usedRuntime;
         var streamedAnswer = new System.Text.StringBuilder();
@@ -954,6 +945,14 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
                 ? liveOut
                 : streamedToolOutputs;
             var outputsTruncated = (channelState?.ToolOutputsTruncated ?? false) || streamedToolOutputsTruncated;
+            if (!ReferenceEquals(rawOutputs, streamedToolOutputs) &&
+                (streamedToolOutputs.Any(o => o.Tool == TurnBackgroundJobs.Tool) || rawOutputs.Any(o => o.Tool == TurnBackgroundJobs.Tool)))
+            {
+                // The channel can also contain late, external output. Only the current processing
+                // scope can establish ownership of jobs in this particular assistant message.
+                var owned = streamedToolOutputs.Where(o => o.Tool == TurnBackgroundJobs.Tool);
+                rawOutputs = owned.Concat(rawOutputs.Where(o => o.Tool != TurnBackgroundJobs.Tool)).ToArray();
+            }
             if (rawOutputs.Count > 50)
             {
                 rawOutputs = rawOutputs.Take(50).ToArray();
@@ -970,22 +969,38 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
                 OrchestrationSnapshotJsonContext.Default.GatewayToolHistoryEnvelope);
         }
 
-        if (!string.IsNullOrWhiteSpace(directApprovalAnswer))
+        try
         {
-            answer = directApprovalAnswer;
-            usedRuntime = false;
-            // The answer of this path is the host's own text: why an approval was refused, or what was started. It used to be persisted as the
-            // assistant's reply and never sent, so a user whose approval was refused saw only that the turn had ended.
-            await emit(new GatewaySseEvent { Type = GatewaySseEventType.Content, Payload = new Dictionary<string, object?> { ["type"] = "content", ["content"] = answer, ["text"] = answer } });
-        }
-        else
-        {
-            // 4. 注册工具：让 AI 决定是否继续规划、启动 worker 或推进当前任务
-            var chatOptions = CreateGatewayChatOptions(message, session, TrackedEmitAsync);
-
-            // 5. 工具调用循环流式对话
-            try
+            var structured = GatewayStructuredActions.TryGet(message, out var action);
+            await using var jobTurn = turnPolicy.WorkMode == SessionWorkMode.Development && message.Source == GatewayMessageSource.UserChat &&
+                (!structured || action is { Kind: GatewayStructuredActionKind.Approve, StartExecution: true }
+                    or { Kind: GatewayStructuredActionKind.Execute })
+                ? new TurnBackgroundJobs(message.SessionId, TrackedEmitAsync)
+                : null;
+            var recoveryDiscussion = !structured && jobTurn is not null && SingleTaskRecovery.IsReadOnlyDiscussion(message.Content);
+            var recoveryAnswer = structured || jobTurn is null ? null :
+                await HandleSingleTaskRecoveryAsync(message, turnPolicy.PlanModeActive, ct).ConfigureAwait(false);
+            var directApprovalAnswer = recoveryAnswer ?? (recoveryDiscussion || turnPolicy.WorkMode == SessionWorkMode.Daily || turnPolicy.PlanModeActive
+                ? null
+                : await TryHandleDirectPlanApprovalStartAsync(
+                    message,
+                    session,
+                    workspacePath: session?.WorkspacePath ?? string.Empty,
+                    emit,
+                    ct).ConfigureAwait(false));
+            if (!string.IsNullOrWhiteSpace(directApprovalAnswer))
             {
+                answer = directApprovalAnswer;
+                usedRuntime = false;
+                // The answer of this path is the host's own text: why an approval was refused, or what was started. It used to be persisted as the
+                // assistant's reply and never sent, so a user whose approval was refused saw only that the turn had ended.
+                await emit(new GatewaySseEvent { Type = GatewaySseEventType.Content, Payload = new Dictionary<string, object?> { ["type"] = "content", ["content"] = answer, ["text"] = answer } });
+            }
+            else
+            {
+                // 4. 注册工具：让 AI 决定是否继续规划、启动 worker 或推进当前任务
+                var chatOptions = CreateGatewayChatOptions(message, session, TrackedEmitAsync);
+
                 if (message.Source == GatewayMessageSource.UserChat)
                 {
                     _computerSessionManager?.ResetEmergencyStopForNewTurn(message.SessionId);
@@ -1010,7 +1025,7 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
                     : null;
                 try
                 {
-                    (answer, usedRuntime) = await StreamWithToolLoopAsync(chatMessages, chatOptions, message, session, TrackedEmitAsync, ct);
+                    (answer, usedRuntime) = await StreamWithToolLoopAsync(chatMessages, chatOptions, message, session, TrackedEmitAsync, ct, toolsEnabled: !recoveryDiscussion);
                 }
                 finally
                 {
@@ -1027,60 +1042,60 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
                     }
                 }
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            var partial = streamedAnswer.ToString();
+            var finalCancelledAnswer = string.IsNullOrWhiteSpace(partial) ? "[已取消]" : partial + "\n\n[已取消]";
+            var persistedThinking = streamedThinking.Length > 0 ? streamedThinking.ToString() : null;
+            var toolEnvelope = BuildPersistedToolEnvelope();
+            if (toolEnvelope is not null)
             {
-                var partial = streamedAnswer.ToString();
-                var finalCancelledAnswer = string.IsNullOrWhiteSpace(partial) ? "[已取消]" : partial + "\n\n[已取消]";
-                var persistedThinking = streamedThinking.Length > 0 ? streamedThinking.ToString() : null;
-                var toolEnvelope = BuildPersistedToolEnvelope();
-                if (toolEnvelope is not null)
+                await _chatService.AddMessageWithToolcall(
+                    message.UserId,
+                    conversationId!,
+                    userContent,
+                    finalCancelledAnswer,
+                    0,
+                    toolEnvelope,
+                    "codex-v2",
+                    message.Meta.ReplyId ?? "",
+                    "",
+                    persistedThinking);
+            }
+            else
+            {
+                await _chatService.AddMessage(
+                    message.UserId,
+                    conversationId!,
+                    userContent,
+                    finalCancelledAnswer,
+                    0,
+                    "codex-v2",
+                    message.Meta.ReplyId ?? "",
+                    "",
+                    persistedThinking);
+            }
+            throw;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            try
+            {
+                if (BuildPersistedToolEnvelope() is { } failedTurnHistory)
                 {
                     await _chatService.AddMessageWithToolcall(
-                        message.UserId,
-                        conversationId!,
-                        userContent,
-                        finalCancelledAnswer,
-                        0,
-                        toolEnvelope,
-                        "codex-v2",
-                        message.Meta.ReplyId ?? "",
-                        "",
-                        persistedThinking);
+                        message.UserId, conversationId!, userContent, streamedAnswer.ToString(),
+                        0, failedTurnHistory, "codex-v2", message.Meta.ReplyId ?? "", "",
+                        streamedThinking.Length > 0 ? streamedThinking.ToString() : null);
                 }
-                else
-                {
-                    await _chatService.AddMessage(
-                        message.UserId,
-                        conversationId!,
-                        userContent,
-                        finalCancelledAnswer,
-                        0,
-                        "codex-v2",
-                        message.Meta.ReplyId ?? "",
-                        "",
-                        persistedThinking);
-                }
-                throw;
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception saveError)
             {
-                try
-                {
-                    if (BuildPersistedToolEnvelope() is { } failedTurnHistory)
-                    {
-                        await _chatService.AddMessageWithToolcall(
-                            message.UserId, conversationId!, userContent, streamedAnswer.ToString(),
-                            0, failedTurnHistory, "codex-v2", message.Meta.ReplyId ?? "", "",
-                            streamedThinking.Length > 0 ? streamedThinking.ToString() : null);
-                    }
-                }
-                catch (Exception saveError)
-                {
-                    _logger.LogWarning(saveError, "Failed to persist tool history for failed turn {MessageId}", message.MessageId);
-                }
-
-                throw;
+                _logger.LogWarning(saveError, "Failed to persist tool history for failed turn {MessageId}", message.MessageId);
             }
+
+            throw;
         }
 
         // 6. 持久化
@@ -1255,6 +1270,13 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
         _logger.LogInformation("[Processor] 任务完成事件: TaskId={TaskId}, Session={SessionId}",
             message.TaskId, message.SessionId);
 
+        if (message.Meta.OutcomeAttempt is { } attempt && message.Meta.JobId is { } jobId)
+        {
+            var current = await _jobStore.FindAsync(jobId, ct).ConfigureAwait(false);
+            if (current is null || current.SessionId != message.SessionId || current.TaskId != message.TaskId ||
+                current.Attempt != attempt || current.Status != BackgroundJobStatus.Completed) return;
+        }
+
         // 1. 推送任务状态事件
         await emit(new GatewaySseEvent
         {
@@ -1272,7 +1294,7 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
         message.ConversationId = conversationId;
 
         // 3. 查找下一个待执行任务
-        var (nextTaskId, nextTaskTitle) = await FindNextPendingTaskAsync(message.SessionId, ct);
+        var (nextTaskId, nextTaskTitle) = message.Meta.SingleTaskOnly ? (null, null) : await FindNextPendingTaskAsync(message.SessionId, ct);
         var session = await _sessionManager.GetOrCreateSessionAsync(
             message.SessionId,
             message.UserId,
@@ -1288,7 +1310,9 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
         // 4. 构造 system prompt，让 AI 依据标准 worker envelope 汇报结果并决定下一步
         _toolRegistryBootstrapper.EnsureRegistered(_toolRegistry);
         var gatewayTools = BuildGatewayTools(message, session, emit);
-        var continuationPrompt = BuildTaskCompletionPrompt(message, nextTaskId, nextTaskTitle, gatewayTools);
+        var continuationPrompt = message.Meta.SingleTaskOnly
+            ? $"请汇报 {message.TaskId} 本次单任务重试的宿主结果。用户要求完成后停下，后续任务等待新的指令。"
+            : BuildTaskCompletionPrompt(message, nextTaskId, nextTaskTitle, gatewayTools);
 
         var messages = new List<ChatMessage>
         {
@@ -1302,6 +1326,7 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
         messages.Add(new ChatMessage(ChatRole.User,
             $"""
             [系统通知] 后台任务 {message.TaskId} 已完成。
+            {WorkerTaskContext(message)}
             以下是标准 worker 通知信封，请基于该内容理解执行结果并决定下一步：
             {CodexFlow.Core.Protocols.UntrustedText.Wrap("worker-notification", message.Content)}
             """));
@@ -1315,18 +1340,18 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
             session,
             emit,
             ct,
-            requiredGatewayToolOverride: null);
+            requiredGatewayToolOverride: null, toolsEnabled: !message.Meta.SingleTaskOnly);
 
         // 6. 持久化 AI 回复
         await _chatService.AddMessage(
             message.UserId,
             conversationId!,
-            BuildTaskCompletionBoundary(message),
+            string.Empty,
             answer,
             0,
             "codex-v2",
             "",
-            "",
+            BuildTaskCompletionBoundary(message),
             null);
 
         if (!usedRuntime)
@@ -1352,7 +1377,7 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
         if (message.Meta.JobId is { Length: > 0 } jobId)
         {
             var current = await _jobStore.FindAsync(jobId, ct).ConfigureAwait(false);
-            if (current is null || current.SessionId != message.SessionId || current.Attempt != retryCount ||
+            if (current is null || current.SessionId != message.SessionId || current.TaskId != message.TaskId || current.Attempt != (message.Meta.OutcomeAttempt ?? retryCount) ||
                 current.Status is not (BackgroundJobStatus.Failed or BackgroundJobStatus.FailedRecoveryNeeded or BackgroundJobStatus.Cancelled))
             {
                 return;
@@ -1372,6 +1397,7 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
                 ["taskId"] = message.TaskId,
                 ["status"] = "failed",
                 ["retryCount"] = retryCount,
+                ["manualRetryCount"] = message.Meta.ManualRetryCount,
                 ["maxRetries"] = maxRetries,
                 ["jobId"] = message.Meta.JobId,
                 ["message"] = message.Meta.TaskResultMessage
@@ -1396,7 +1422,7 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
         var gatewayTools = BuildGatewayTools(message, session, emit);
         var failurePrompt = BuildTaskFailurePrompt(message);
         var failure = message.Meta.Failure;
-        var canRetry = failureCount < maxRetries && (failure?.Retryable ?? true);
+        var canRetry = (message.Meta.ManualRetryCount ?? failureCount) < maxRetries && (failure?.Retryable ?? true);
         var structuredFailureBlock = failure is null
             ? string.Empty
             : "失败的结构化记录：" + Environment.NewLine + CodexFlow.Core.Protocols.UntrustedText.Wrap("job-failure", failure.ToPromptText()) + Environment.NewLine;
@@ -1411,7 +1437,8 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
         messages.Add(new ChatMessage(ChatRole.User,
             $"""
             [系统通知] 任务 {message.TaskId} 执行失败。
-            当前失败次数：第 {failureCount}/{maxRetries} 次。
+            {WorkerTaskContext(message)}
+            {RetryDescription(message)}
             {structuredFailureBlock}以下是 worker 通知信封。请依据宿主记录说明阻塞与恢复路径，并标明工作报告中未经核实的说法：
             {CodexFlow.Core.Protocols.UntrustedText.Wrap("worker-notification", message.Content)}
             """));
@@ -1429,12 +1456,12 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
         await _chatService.AddMessage(
             message.UserId,
             conversationId!,
-            failureBoundary,
+            string.Empty,
             answer,
             0,
             "codex-v2",
             "",
-            "",
+            failureBoundary,
             null);
 
         if (!usedRuntime)
@@ -2805,10 +2832,10 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
         if (stageOneTools.TryGetValue("retry_failed_task", out var retryFailedTaskTool))
         {
             tools.Add(AIFunctionFactory.Create(
-                async (string job_id, CancellationToken ct = default) =>
+                async (string job_id, string? guidance = null, CancellationToken ct = default) =>
                 {
                     var result = await retryFailedTaskTool.ExecuteAsync(
-                        new Dictionary<string, object?> { ["job_id"] = job_id },
+                        new Dictionary<string, object?> { ["job_id"] = job_id, ["guidance"] = guidance },
                         ct);
                     return WrapCodexToolResult(result);
                 },
@@ -5599,7 +5626,7 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
     {
         var maxRetries = Math.Max(1, message.Meta.MaxRetries);
         var failureCount = Math.Max(1, message.Meta.RetryCount + 1);
-        var retryState = failureCount < maxRetries
+        var retryState = message.Meta.ManualRetryCount.HasValue ? RetryDescription(message) : failureCount < maxRetries
             ? $"本次执行失败，目前是第 {failureCount}/{maxRetries} 次失败。"
             : $"已经达到重试上限，累计失败 {failureCount}/{maxRetries} 次。";
 
@@ -5631,11 +5658,23 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
         return AppendGatewayToolCatalog(prompt, gatewayTools);
     }
 
+    private static string WorkerTaskContext(GatewayMessage message)
+    {
+        if (message.Meta.JobId is not { } jobId || message.Meta.OutcomeAttempt is not { } attempt) return string.Empty;
+        var id = WorkerA2a.TaskId(jobId, attempt);
+        var reference = attempt == 0 ? string.Empty : $"，上一尝试 {WorkerA2a.TaskId(jobId, attempt - 1)}";
+        return $"本地 A2A Task {id}，contextId {message.SessionId}{reference}。正文使用任务名与运行次数。";
+    }
+
+    private static string RetryDescription(GatewayMessage message) => message.Meta.ManualRetryCount is { } used
+        ? $"这是第 {(message.Meta.OutcomeAttempt ?? message.Meta.RetryCount) + 1} 次运行。手动重试已用 {used}/{message.Meta.MaxRetries} 次。"
+        : $"当前失败次数：第 {Math.Max(1, message.Meta.RetryCount + 1)}/{message.Meta.MaxRetries} 次。";
+
     private static string BuildTaskFailureBoundary(GatewayMessage message)
     {
         var maxRetries = Math.Max(1, message.Meta.MaxRetries);
         var failureCount = Math.Max(1, message.Meta.RetryCount + 1);
-        return failureCount >= maxRetries
+        return (message.Meta.ManualRetryCount ?? failureCount) >= maxRetries
             ? $"[系统] 任务 {message.TaskId} 多次失败"
             : $"[系统] 任务 {message.TaskId} 执行失败";
     }
@@ -5660,12 +5699,7 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
     private static bool TryBuildCompactedTaskHistorySummary(IvilsonChatMessage message, out string summary)
     {
         summary = string.Empty;
-        if (!IsSystemTaskBoundaryMessage(message.UserContent))
-        {
-            return false;
-        }
-
-        var boundary = NormalizeInlineWhitespace(message.UserContent);
+        var boundary = NormalizeInlineWhitespace(message.GetTaskBoundary());
         if (string.IsNullOrWhiteSpace(boundary))
         {
             return false;
@@ -5677,10 +5711,6 @@ public sealed class GatewayMessageProcessor : IGatewayMessageProcessor
             : $"{boundary}；当时答复：{TrimToMaxChars(reply, MaxCompactedTaskReplyChars)}";
         return true;
     }
-
-    private static bool IsSystemTaskBoundaryMessage(string? content)
-        => !string.IsNullOrWhiteSpace(content)
-            && content.TrimStart().StartsWith("[系统] 任务 ", StringComparison.Ordinal);
 
     private static string BuildCompactedTaskHistoryMessage(IReadOnlyList<string> compactedTaskEvents)
     {

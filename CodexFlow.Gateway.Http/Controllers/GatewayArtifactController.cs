@@ -13,6 +13,18 @@ namespace CodexFlow.Controllers;
 
 public sealed class GatewayArtifactController(IForgeArtifactVerificationService verification) : GatewayEndpointHandler
 {
+    public async Task<IResult> CheckCandidate(CandidateCheckRequest request, CancellationToken ct)
+    {
+        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier);
+        if (string.IsNullOrWhiteSpace(userId)) return Unauthorized();
+        if (string.IsNullOrWhiteSpace(request.JobId) || string.IsNullOrWhiteSpace(request.SessionId) ||
+            !CodexFlow.Core.Execution.PinnedCommitSnapshotBuilder.IsFullCommitId(request.ExpectedCommit) || request.ExpectedAttempt < 0)
+            return BadRequest("A session, job, attempt and full candidate commit are required.");
+        var service = HttpContext.RequestServices.GetService<CodexFlow.Services.Background.CandidateCheckService>();
+        if (service is null) return Results.StatusCode(503);
+        var (status, receipt) = await service.RequestAsync(userId, request, ct);
+        return status == 200 ? Ok(receipt!) : Results.StatusCode(status);
+    }
     /// <summary>Verify a server-owned artifact; the caller cannot select a path or command.</summary>
 
     public async Task<IResult> Verify(VerifyForgeArtifactRequest request, CancellationToken ct)

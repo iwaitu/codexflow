@@ -29,6 +29,7 @@ namespace CodexFlow.Application.Jobs
         Task<string> CreateJobAsync(string sessionId, string? taskId, string jobType, string payloadJson, bool startRunning = false);
         Task<BackgroundJobStatus?> GetJobStatusAsync(string jobId);
         Task<BackgroundJobCommandResult> RetryJobAsync(string jobId);
+        Task<RetryOutcome> RetrySingleTaskAsync(string jobId, string? guidance, int expectedAttempt, string requestId);
 
         /// <summary>
         /// <see cref="RetryJobAsync"/> that carries the reason the job failed to the worker, says why when it refuses, and takes

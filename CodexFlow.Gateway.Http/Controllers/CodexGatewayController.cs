@@ -471,9 +471,11 @@ public class CodexGatewayController : GatewayEndpointHandler
             conversationId, session.GetHistoryReplayCutoff(), hardLimit: _contextCompressionOptions.PromptHistoryHardLimit);
         foreach (var message in history)
         {
-            if (!string.IsNullOrEmpty(message.UserContent))
+            var boundary = message.GetTaskBoundary();
+            var input = boundary ?? message.UserContent;
+            if (!string.IsNullOrEmpty(input))
             {
-                estimatedChars += message.UserContent.Length + "user".Length + 8L;
+                estimatedChars += input.Length + (boundary is null ? "user" : "system_boundary").Length + 8L;
                 recentTurns++;
             }
             if (!string.IsNullOrEmpty(message.AiContent))
@@ -540,11 +542,15 @@ public class CodexGatewayController : GatewayEndpointHandler
                     fallbackTurns = new List<ChatTurn>(dbMessages.Count * 2);
                     foreach (var m in dbMessages)
                     {
-                        if (!string.IsNullOrWhiteSpace(m.UserContent))
+                        if (m.GetTaskBoundary() is { } boundary)
+                        {
+                            fallbackTurns.Add(new ChatTurn("system_boundary", boundary, m.Created));
+                        }
+                        else if (!string.IsNullOrWhiteSpace(m.UserContent))
                         {
                             fallbackTurns.Add(new ChatTurn("user", m.UserContent, m.Created));
                         }
-                        if (!string.IsNullOrWhiteSpace(m.AiContent) && string.IsNullOrWhiteSpace(m.MessageType))
+                        if (!string.IsNullOrWhiteSpace(m.AiContent) && !m.IsNotification())
                         {
                             fallbackTurns.Add(new ChatTurn("assistant", m.AiContent, m.Created));
                         }
@@ -696,7 +702,7 @@ public class CodexGatewayController : GatewayEndpointHandler
         var result = new JsonArray();
         foreach (var m in messages)
         {
-            if (!string.IsNullOrWhiteSpace(m.MessageType))
+            if (m.IsNotification())
             {
                 result.Add((JsonNode)new JsonObject
                 {
@@ -709,7 +715,7 @@ public class CodexGatewayController : GatewayEndpointHandler
                 continue;
             }
 
-            if (!string.IsNullOrEmpty(m.UserContent))
+            if (!string.IsNullOrEmpty(m.UserContent) && m.GetTaskBoundary() is null)
             {
                 result.Add((JsonNode)new JsonObject
                 {
@@ -719,8 +725,8 @@ public class CodexGatewayController : GatewayEndpointHandler
                 });
             }
 
-            var swarmHistory = GatewaySessionWorkspaceController.ReadSwarmHistory(m.ToolCallResult);
-            if (!string.IsNullOrEmpty(m.AiContent) || !string.IsNullOrEmpty(m.ThinkingContent) || swarmHistory is not null)
+            var cardHistory = GatewaySessionWorkspaceController.ReadCardHistory(m.ToolCallResult);
+            if (!string.IsNullOrEmpty(m.AiContent) || !string.IsNullOrEmpty(m.ThinkingContent) || cardHistory is not null)
             {
                 var (cleanContent, normalizedThinking) = NormalizeAssistantContentForHistory(m.AiContent, m.ThinkingContent);
                 var assistant = new JsonObject
@@ -730,7 +736,7 @@ public class CodexGatewayController : GatewayEndpointHandler
                     ["content"] = cleanContent,
                     ["thinkingContent"] = normalizedThinking
                 };
-                if (swarmHistory is not null) assistant["toolCallResult"] = swarmHistory;
+                if (cardHistory is not null) assistant["toolCallResult"] = cardHistory;
                 result.Add((JsonNode)assistant);
             }
         }

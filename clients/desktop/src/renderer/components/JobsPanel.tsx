@@ -9,7 +9,9 @@ import {
 } from 'lucide-react';
 import { apiClient, type ApiAuthContext, type BackgroundJob, type VerificationReceipt } from '../lib/apiClient';
 import { useAppStore } from '../stores/useAppStore';
+import { hasWorkerRecovery } from '../stores/jobRecoveryActions';
 import { JobActivity, JobFailureDetails } from './JobActivity';
+import { JobRecovery } from './JobRecovery';
 import { isUnverifiedWithoutIsolation, resolveJobVerificationKind, VerificationBadge } from './VerificationBadge';
 
 interface JobsPanelProps {
@@ -109,7 +111,8 @@ export const JobsPanel: React.FC<JobsPanelProps> = ({
 
             const canCancel = Boolean(auth && jobId && CANCELLABLE_STATUSES.has(status));
             const canResume = Boolean(auth && jobId && (job.waitingUser || job.recoveryNeeded || status === 'WaitingUser'));
-            const canRetry = Boolean(auth && jobId && status === 'Failed' && job.failure?.retryable !== false);
+            const workerRecovery = hasWorkerRecovery(job);
+            const canRetry = Boolean(!workerRecovery && auth && jobId && status === 'Failed' && job.failure?.retryable !== false);
             const canContinue = Boolean(
               !isRepair && !isReverification && auth && jobId && (status === 'Completed' || status === 'Failed' || status === 'Cancelled' || job.recoveryNeeded),
             );
@@ -182,6 +185,7 @@ export const JobsPanel: React.FC<JobsPanelProps> = ({
                   </div>
                 )}
 
+                {workerRecovery && <div className="mt-2"><JobRecovery key={`${jobId}:${job.attempt}`} job={job} /></div>}
                 <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
                   {canCancel && (
                     <button

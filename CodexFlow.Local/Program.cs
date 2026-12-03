@@ -180,6 +180,8 @@ if (layout.AllowedOrigins.Length > 0)
 }
 
 builder.Services.AddSingleton(credentials);
+builder.Services.AddSingleton<CodexFlow.Services.Background.CandidateCheckService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<CodexFlow.Services.Background.CandidateCheckService>());
 builder.Services.AddSingleton<IControlPlaneStateProvider>(credentials);
 builder.Services.AddSingleton(accessToken);
 builder.Services.AddSingleton<IWorkspaceRootProvider>(_ =>

@@ -78,6 +78,9 @@ public sealed class GatewayMessageMeta
 
     /// <summary>The structured failure of the job (code, kind, remedy, refused paths); only on TaskFailed, and only when the host classified it.</summary>
     public CodexFlow.Core.Protocols.JobFailure? Failure { get; init; }
+    public int? OutcomeAttempt { get; init; }
+    public int? ManualRetryCount { get; init; }
+    public bool SingleTaskOnly { get; init; }
     public int RetryCount { get; init; }
     public int MaxRetries { get; init; } = 3;
 

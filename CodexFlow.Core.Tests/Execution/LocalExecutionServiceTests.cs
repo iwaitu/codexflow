@@ -75,6 +75,28 @@ public sealed partial class LocalExecutionServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task UnchangedEmptyFileOutsideTaskScopeSurvivesStagingAndExport()
+    {
+        var workspace = Path.Combine(_root, "empty-file");
+        var pages = Directory.CreateDirectory(Path.Combine(workspace, "src", "pages"));
+        var original = Path.Combine(pages.FullName, "customchat.jsx");
+        File.WriteAllBytes(original, []);
+
+        using var service = CreateService();
+        var open = await service.OpenSessionAsync(
+            CreateContext(workspace, ExportScope.From(null, ["tests"])),
+            new IsolatedSessionOptions("local", StageWorkspace: true), CancellationToken.None);
+        Assert.True(open.Decision.IsAllowed);
+        await using var session = open.Session!;
+
+        var export = await session.ExportScopedChangesAsync(CancellationToken.None);
+        Assert.True(export.Decision.IsAllowed, export.Decision.Message);
+        Assert.Empty(export.Applied);
+        Assert.Empty(File.ReadAllBytes(Path.Combine(session.Layout.WorkspaceRoot, "src", "pages", "customchat.jsx")));
+        Assert.Empty(File.ReadAllBytes(original));
+    }
+
+    [Fact]
     public async Task StageWorkspaceFalse_ShouldRefuseExport()
     {
         var workspace = Path.Combine(_root, "ws-no-stage");

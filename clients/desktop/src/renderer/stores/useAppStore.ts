@@ -10,6 +10,7 @@ import type {
 import type { ParsedSseEvent } from '@shared/contracts/sse.generated';
 import {
   apiClient,
+  jobCounter,
   type BackgroundJob,
   type PlanModeExitRequestState,
   type SessionContextWindow,
@@ -29,6 +30,7 @@ import {
   type WorkerBarState,
 } from '../lib/sessionRecovery';
 import { endSwarmProgress, parseSwarmOutput, swarmToolName } from '../lib/swarmProgress';
+import { jobLinksTool, mergeJobLinks, parseJobLinks } from '../lib/jobLinks';
 import { translate, type I18nKey } from '../lib/i18n';
 import { usePreferencesStore } from './usePreferencesStore';
 
@@ -50,7 +52,7 @@ export type InspectorTab = 'files' | 'changes' | 'jobs' | 'browser' | 'computer'
 type JobActivity = (
   | { kind: 'calling' | 'returned' | 'failed'; toolName: string }
   | { kind: 'error' }
-) & { observedAt: number };
+) & { observedAt: number; attempt?: number };
 
 export interface ConversationTitleUpdate {
   conversationId: string;
@@ -74,6 +76,7 @@ let activeSnapshotAbort: AbortController | null = null;
 let activeApprovalsAbort: AbortController | null = null;
 let activeContextWindowAbort: AbortController | null = null;
 let jobRefreshGeneration = 0;
+let appliedJobRefresh = 0;
 
 function computeInstanceKey(connection: BackendConnectionPublicInfo): string | null {
   if (!connection.instanceId && !connection.targetBaseUrl && !connection.baseUrl) {
@@ -163,6 +166,7 @@ export interface AppState {
   setVerificationReceipt: (jobId: string, receipt: VerificationReceipt) => void;
   refreshContextWindow: () => Promise<void>;
   setJobs: (jobs: BackgroundJob[]) => void;
+  refreshJobs: () => Promise<void>;
   setPlan: (plan: SessionPlan | null) => void;
   setSessionPolicyState: (policy: {
     workMode?: SessionWorkMode;
@@ -182,7 +186,7 @@ function selectConversation(state: AppState, activeConversationId: string | null
   return { activeConversationId, contextWindow: null };
 }
 
-function refreshSessionJobs(get: () => AppState): void {
+async function loadSessionJobs(get: () => AppState): Promise<void> {
   const conn = get().connection;
   const sid = get().activeSessionId;
   const targetGen = get().sessionGeneration;
@@ -192,25 +196,28 @@ function refreshSessionJobs(get: () => AppState): void {
   }
   const refreshGen = ++jobRefreshGeneration;
   const auth = { baseUrl: conn.baseUrl, accessToken: conn.accessToken };
-  void apiClient
-    .listJobs(auth, sid)
-    .then((jobs) => {
-      const current = get();
-      if (refreshGen === jobRefreshGeneration &&
-          current.activeSessionId === sid && current.sessionGeneration === targetGen &&
-          current.connectionGeneration === connectionGen) {
-        current.setJobs(jobs);
-      }
-    })
-    .catch(() => undefined);
+  const jobs = await apiClient.listJobs(auth, sid);
+  const current = get();
+  if (refreshGen === jobRefreshGeneration &&
+      current.activeSessionId === sid && current.sessionGeneration === targetGen &&
+      current.connectionGeneration === connectionGen) {
+    appliedJobRefresh = refreshGen;
+    current.setJobs(jobs);
+  }
+}
+
+function refreshSessionJobs(get: () => AppState): void {
+  void get().refreshJobs().catch(() => undefined);
 }
 
 function keepRunningJobActivity(jobs: BackgroundJob[], activity: AppState['jobActivity']): AppState['jobActivity'] {
   const retained: [string, JobActivity][] = [];
-  for (const { jobId, status } of jobs) {
+  for (const { jobId, status, attempt } of jobs) {
     if (jobId && status === 'Running' && Object.hasOwn(activity, jobId)) {
       const latest = activity[jobId];
-      if (latest) retained.push([jobId, latest]);
+      if (latest && (latest.attempt == null || attempt == null || jobCounter(attempt) === latest.attempt)) {
+        retained.push([jobId, latest]);
+      }
     }
   }
   return Object.fromEntries(retained);
@@ -336,6 +343,41 @@ function reduceSseEvent(
   }
 
   const jobId = typeof evtData.jobId === 'string' ? evtData.jobId : '';
+  const knownAttempt = jobId ? jobCounter(state.jobs.find(job => job.jobId === jobId)?.attempt) : undefined;
+  const eventAttempt = jobCounter(evtData.attempt);
+  if (eventAttempt != null && knownAttempt != null && eventAttempt < knownAttempt) return;
+  const ownsJob = (id: unknown) => typeof id === 'string' && (
+    state.messages.some((message) => message.jobIds?.includes(id)) ||
+    ((!state.turnConversationId || state.turnConversationId === state.activeConversationId) &&
+      state.toolCalls.some((tool) => tool.jobIds?.includes(id))));
+  // Coordinator outcome messages have their own text, tools and done events. A linked outcome updates its
+  // existing card without appending to (or terminating) the foreground reply. Actionable event types pass through.
+  const otherOutcomeConversation = typeof evtData.outcomeJobId === 'string' &&
+    typeof evtData.outcomeConversationId === 'string' && state.activeConversationId !== null &&
+    evtData.outcomeConversationId !== state.activeConversationId;
+  if (ownsJob(evtData.outcomeJobId) || otherOutcomeConversation) {
+    switch (evt.event) {
+      case 'done':
+      case 'error':
+        void refreshSessionJobs(get);
+        return;
+      case 'setconversationid':
+      case 'content':
+      case 'thinking_start':
+      case 'thinking_content':
+      case 'thinking_end':
+      case 'tool_call':
+      case 'tool_started':
+      case 'tool_output':
+        return;
+      case 'task_status':
+        if (evtData.type === 'tool_result') return;
+    }
+  }
+  if (jobId && evt.event === 'done') {
+    void refreshSessionJobs(get);
+    return;
+  }
   if (jobId && (evt.event === 'tool_call' || evt.event === 'error' ||
       (evt.event === 'task_status' && evtData.type === 'tool_result'))) {
     const toolName = typeof evtData.name === 'string' ? evtData.name.trim().slice(0, 80) : '';
@@ -345,7 +387,7 @@ function reduceSseEvent(
       const activity: JobActivity = evt.event === 'error'
         ? { kind: 'error', observedAt }
         : { kind: evt.event === 'tool_call' ? 'calling' : evtData.success === false ? 'failed' : 'returned', toolName, observedAt };
-      set({ jobActivity: { ...current.jobActivity, [jobId]: activity } });
+      set({ jobActivity: { ...current.jobActivity, [jobId]: { ...activity, attempt: eventAttempt ?? knownAttempt } } });
       if (!Object.hasOwn(current.jobActivity, jobId) &&
           !current.jobs.some((job) => job.jobId === jobId && job.status === 'Running')) {
         refreshSessionJobs(get);
@@ -516,6 +558,17 @@ function reduceSseEvent(
         throttled?: boolean;
         suppressedLines?: number | null;
       };
+      if (d.tool === jobLinksTool) {
+        const links = parseJobLinks(d.tool, d.commandTaskId, d.stdout);
+        if (!links || !state.isTurnRunning ||
+            state.messages.some((message) => message.jobBatchId === links.batchId)) return;
+        const toolCalls = mergeJobLinks(state.toolCalls, links);
+        if (toolCalls !== state.toolCalls) {
+          set({ toolCalls });
+          void refreshSessionJobs(get);
+        }
+        return;
+      }
       const progress = parseSwarmOutput(d.tool, d.commandTaskId, d.stdout);
       if (progress) {
         set((s) => {
@@ -947,7 +1000,8 @@ function reduceSseEvent(
       return;
 
     case 'system_message': {
-      if (evtData.noticeType === 'artifact_remediation') {
+      if (evtData.noticeType === 'artifact_remediation' || evtData.noticeType === 'background_job_changed' ||
+          (ownsJob(jobId) && ['worker_started', 'worker_progress', 'worker_status', 'worker_completed', 'progress'].includes(String(evtData.noticeType)))) {
         refreshSessionJobs(get);
         return;
       }
@@ -984,13 +1038,14 @@ function reduceSseEvent(
       const msg = d.message || d.error || '发生错误';
       const hadActiveTurn = get().isTurnRunning;
       const swarmProgress = endSwarmProgress(get().toolCalls.find((tool) => tool.swarmProgress)?.swarmProgress);
+      const jobLinks = get().toolCalls.find((tool) => tool.jobIds);
       set((s) => ({
         isTurnRunning: false,
         isThinkingStreaming: false,
         turnNotice: msg,
         turnConversationId: null,
         messages: (!s.turnConversationId || s.turnConversationId === s.activeConversationId) &&
-          (s.streamingContent || s.streamingThinking || swarmProgress)
+          (s.streamingContent || s.streamingThinking || swarmProgress || jobLinks)
           ? [
               ...s.messages,
               {
@@ -999,6 +1054,8 @@ function reduceSseEvent(
                 content: s.streamingContent,
                 thinkingContent: s.streamingThinking || null,
                 swarmProgress,
+                jobIds: jobLinks?.jobIds,
+                jobBatchId: jobLinks?.key,
               },
             ]
           : s.messages,
@@ -1022,14 +1079,17 @@ function reduceSseEvent(
       set((s) => {
         const nextMessages = [...s.messages];
         const swarmProgress = endSwarmProgress(s.toolCalls.find((tool) => tool.swarmProgress)?.swarmProgress);
+        const jobLinks = s.toolCalls.find((tool) => tool.jobIds);
         if ((!s.turnConversationId || s.turnConversationId === s.activeConversationId) &&
-            (s.streamingContent || s.streamingThinking || swarmProgress)) {
+            (s.streamingContent || s.streamingThinking || swarmProgress || jobLinks)) {
           nextMessages.push({
             id: `assistant-${evt.id ?? Date.now()}`,
             role: 'assistant',
             content: s.streamingContent || (d.source === 'cancelled' ? '（已取消本回合）' : ''),
             thinkingContent: s.streamingThinking || null,
             swarmProgress,
+            jobIds: jobLinks?.jobIds,
+            jobBatchId: jobLinks?.key,
             truncated: s.streamingTruncated,
             createdUtc: new Date().toISOString(),
           });
@@ -1399,6 +1459,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }));
 
     const auth = { baseUrl: connection.baseUrl, accessToken: connection.accessToken };
+    const snapshotJobsGeneration = ++jobRefreshGeneration;
     try {
       const snapshot = await apiClient.getSnapshot(auth, activeSessionId, controller.signal);
 
@@ -1422,7 +1483,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         Boolean(preEpoch && snapEpoch && preEpoch === snapEpoch) && snapEventId < preAsOf;
 
       if (!isOlderSameEpochSnapshot) {
-        cur.applySnapshot(snapshot);
+        cur.applySnapshot(appliedJobRefresh > snapshotJobsGeneration ? { ...snapshot, jobs: cur.jobs } : snapshot);
       }
 
       const baselineEpoch = get().channelEpoch;
@@ -1647,6 +1708,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     }
   },
   setJobs: (jobs) => set((s) => ({ jobs, jobActivity: keepRunningJobActivity(jobs, s.jobActivity) })),
+  refreshJobs: () => loadSessionJobs(get),
   setPlan: (currentPlan) => set({ currentPlan }),
   setSessionPolicyState: (policy) =>
     set((s) => ({

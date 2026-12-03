@@ -71,6 +71,8 @@ import { WorkspaceTerminals } from './workspaceTerminals';
 
 registerAppSchemePrivileges();
 
+declare const __CODEXFLOW_PROJECT_VERSION__: string;
+const clientVersion = app.isPackaged ? app.getVersion() : __CODEXFLOW_PROJECT_VERSION__;
 const isDev = Boolean(process.env.ELECTRON_RENDERER_URL);
 let mainWindow: BrowserWindow | null = null;
 const workspaceTerminals = new WorkspaceTerminals();
@@ -179,7 +181,7 @@ function refreshApplicationMenu(): void {
   if (typeof app.setAboutPanelOptions === 'function') {
     app.setAboutPanelOptions({
       applicationName: APP_METADATA.name,
-      applicationVersion: app.getVersion(),
+      applicationVersion: clientVersion,
       copyright: APP_METADATA.copyright,
       website: APP_METADATA.projectUrl,
       authors: [APP_METADATA.author],
@@ -1380,7 +1382,7 @@ function registerIpcHandlers(manager: BackendManager): void {
     return (
       updaterManager?.getState() ?? {
         status: 'unavailable',
-        currentVersion: app.getVersion(),
+        currentVersion: clientVersion,
         availableVersion: null,
         downloadProgress: null,
         message: null,
@@ -1394,7 +1396,7 @@ function registerIpcHandlers(manager: BackendManager): void {
       ? updaterManager.checkForUpdates()
       : Promise.resolve({
           status: 'unavailable' as const,
-          currentVersion: app.getVersion(),
+          currentVersion: clientVersion,
           availableVersion: null,
           downloadProgress: null,
           message: null,
@@ -1407,7 +1409,7 @@ function registerIpcHandlers(manager: BackendManager): void {
       ? updaterManager.downloadUpdate()
       : Promise.resolve({
           status: 'unavailable' as const,
-          currentVersion: app.getVersion(),
+          currentVersion: clientVersion,
           availableVersion: null,
           downloadProgress: null,
           message: null,
@@ -1473,7 +1475,7 @@ if (!singleInstanceLock) {
     backendManager = new BackendManager({
       userDataDir: app.getPath('userData'),
       resourcesPath: process.resourcesPath,
-      clientVersion: app.getVersion(),
+      clientVersion,
       isPackaged: app.isPackaged,
       isDev,
       devRendererOrigin,
@@ -1482,7 +1484,7 @@ if (!singleInstanceLock) {
     });
 
     updaterManager = new UpdaterManager({
-      currentVersion: app.getVersion(),
+      currentVersion: clientVersion,
       isPackaged: app.isPackaged,
       onStateChange: (state) => broadcastUpdateState(state),
       onPrepareInstall: () => {

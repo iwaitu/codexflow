@@ -125,7 +125,7 @@ export const App: React.FC = () => {
     setComputerState,
     setVerificationReceipt,
     refreshContextWindow,
-    setJobs,
+    refreshJobs,
     setSessionPolicyState,
     dismissPlanModeExitRequest,
   } = useAppStore();
@@ -527,17 +527,6 @@ export const App: React.FC = () => {
     }
   };
 
-  const refreshSessionJobs = async () => {
-    if (!auth || !activeSessionId) return;
-    const sid = activeSessionId;
-    const gen = useAppStore.getState().sessionGeneration;
-    const updatedJobs = await apiClient.listJobs(auth, sid);
-    const cur = useAppStore.getState();
-    if (cur.activeSessionId === sid && cur.sessionGeneration === gen) {
-      setJobs(updatedJobs);
-    }
-  };
-
   const handleSend = async (text: string, pendingAttachments: PendingAttachment[] = []) => {
     if (!auth || !activeSessionId) return;
     setTurnNotice(null);
@@ -793,32 +782,50 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleExitPlanMode = async () => {
-    if (!activeSessionId) return;
-    const res = await window.codexflow.setSessionPlanMode({
-      sessionId: activeSessionId,
-      active: false,
-      expectedPlanModeVersion: planModeVersion,
-      reason: 'user_confirmed_exit',
+  const handleExitPlanMode = async (expectedPlan?: string): Promise<string | null> => {
+    if (!activeSessionId) return '请先选择会话。';
+    const { sessionGeneration, connectionGeneration } = useAppStore.getState();
+    const isCurrent = () => {
+      const state = useAppStore.getState();
+      return state.sessionGeneration === sessionGeneration && state.connectionGeneration === connectionGeneration &&
+        state.activeSessionId === activeSessionId && state.activeConversationId === activeConversationId;
+    };
+    const sessionChanged = '会话已切换，请在当前会话重试。';
+    let failure: string;
+    try {
+      const res = await window.codexflow.setSessionPlanMode({
+        sessionId: activeSessionId,
+        active: false,
+        expectedPlanModeVersion: planModeVersion,
+        reason: 'user_confirmed_exit',
+      });
+      if (!isCurrent()) return sessionChanged;
+      if (res.ok && res.data?.planModeActive === false) {
+        setSessionPolicyState({
+          workMode: res.data.workMode === 'Daily' ? 'Daily' : 'Development',
+          modeVersion: Number(res.data.modeVersion ?? 1),
+          planModeActive: false,
+          planModeVersion: Number(res.data.planModeVersion ?? 1),
+        });
+        const current = useAppStore.getState().currentPlan;
+        if (expectedPlan && (!current || planApprovalIdentity(current) !== expectedPlan)) {
+          return '计划已更新，请核对最新文件范围后重新批准。';
+        }
+        setTurnNotice('已退出 Plan Mode，工具权限已恢复。');
+        return null;
+      }
+      failure = res.status === 409 ? 'Plan Mode 版本状态已变更，请核对当前状态后重试。'
+        : res.errorMessage || `无法确认已退出 Plan Mode (${res.status})`;
+    } catch (err) {
+      failure = err instanceof Error ? err.message : String(err);
+    }
+    if (!isCurrent()) return sessionChanged;
+    await reconcileSession('plan_mode_exit_failed', {
+      onCursorSynced: (eid, epoch) => sseRef.current?.updateCursor(eid, epoch),
     });
-    if (res.ok && res.data) {
-      setSessionPolicyState({
-        workMode: res.data.workMode === 'Daily' ? 'Daily' : 'Development',
-        modeVersion: Number(res.data.modeVersion ?? 1),
-        planModeActive: res.data.planModeActive,
-        planModeVersion: Number(res.data.planModeVersion ?? 1),
-      });
-      setTurnNotice('已退出 Plan Mode，工具权限已恢复。');
-      return;
-    }
-    if (res.status === 409) {
-      await reconcileSession('plan_mode_version_conflict', {
-        onCursorSynced: (eid, epoch) => sseRef.current?.updateCursor(eid, epoch),
-      });
-      setTurnNotice('Plan Mode 版本状态已变更，已自动同步最新状态，请再次确认。');
-      return;
-    }
-    setTurnNotice(res.errorMessage || `无法退出 Plan Mode (${res.status})`);
+    if (!isCurrent()) return sessionChanged;
+    setTurnNotice(failure);
+    return failure;
   };
 
   const handleCompactContext = async (focus?: string) => {
@@ -977,11 +984,7 @@ export const App: React.FC = () => {
         return;
       }
       setVerificationReceipt(jobId, receipt);
-      const updatedJobs = await apiClient.listJobs(auth, sid);
-      const afterJobs = useAppStore.getState();
-      if (afterJobs.activeSessionId === sid && afterJobs.sessionGeneration === gen) {
-        setJobs(updatedJobs);
-      }
+      await refreshJobs();
     } catch (error) {
       setTurnNotice(`触发验收失败：${error instanceof Error ? error.message : String(error)}`);
     }
@@ -1555,7 +1558,7 @@ export const App: React.FC = () => {
                     onBusinessApprovalResolved={(approvalId) => removeBusinessApproval(approvalId)}
                     onBrowserApprovalResolved={(approvalId) => removeBrowserApproval(approvalId)}
                     onComputerApprovalResolved={(approvalId) => removeComputerApproval(approvalId)}
-                    onConfirmExitPlanMode={handleExitPlanMode}
+                    onConfirmExitPlanMode={async () => { await handleExitPlanMode(); }}
                     onDismissPlanModeExitRequest={dismissPlanModeExitRequest}
                     onSwitchManaged={() => void window.codexflow.switchToManaged()}
                     searchOpen={chatSearchOpen}
@@ -1615,16 +1618,20 @@ export const App: React.FC = () => {
                         jobs={jobs}
                         executionBackend={executionBackend}
                         controlPlaneAvailable={controlPlaneAvailable}
+                        exitPlanModeForExecution={planModeActive ? handleExitPlanMode : undefined}
                         approvalPromptTarget={approvalPromptKey && !dismissedPlanPrompts.has(approvalPromptKey) && !isTurnRunning
                           ? approvalPromptTarget : null}
                         onDismissApprovalPrompt={approvalPromptKey
                           ? () => setDismissedPlanPrompts(previous => new Set(previous).add(approvalPromptKey))
                           : undefined}
-                        onSubmitted={() =>
-                          void reconcileSession('plan_action', {
+                        onRefreshPlan={() => {
+                          const state = useAppStore.getState();
+                          if (state.instanceKey !== instanceKey || state.activeSessionId !== activeSessionId ||
+                              state.activeConversationId !== activeConversationId) return;
+                          return reconcileSession('plan_action', {
                             onCursorSynced: (eid, epoch) => sseRef.current?.updateCursor(eid, epoch),
-                          })
-                        }
+                          });
+                        }}
                         onRequestSwitchManaged={() => void window.codexflow.switchToManaged()}
                       />
                     )}
@@ -1670,7 +1677,7 @@ export const App: React.FC = () => {
             })
           }
           onVerifyJob={handleVerifyJob}
-          onJobsMutated={refreshSessionJobs}
+          onJobsMutated={refreshJobs}
         />
       </div>
 

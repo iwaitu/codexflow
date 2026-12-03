@@ -15,6 +15,7 @@ using CodexFlow.Core.Execution.Approval;
 using CodexFlow.Core.Gateway;
 using CodexFlow.Core.Models;
 using CodexFlow.Core.Planning.Artifacts;
+using CodexFlow.Services.Background;
 using CodexFlow.Domain.Chat;
 using CodexFlow.Gateway;
 using CodexFlow.Orchestration.Persistence;
@@ -159,7 +160,8 @@ public sealed record SnapshotActiveTurnDto(
     string? ConversationId,
     string? PartialContent = null,
     string? PartialThinking = null,
-    bool ContentTruncated = false);
+    bool ContentTruncated = false,
+    string? OutcomeJobId = null);
 
 public sealed record SnapshotMessageDto(
     string Id,
@@ -665,7 +667,7 @@ public sealed class GatewaySessionWorkspaceController(
             var rawMessages = await chatService.GetConversationMessages(resolvedConvId).ConfigureAwait(false);
             foreach (var m in rawMessages)
             {
-                if (!string.IsNullOrWhiteSpace(m.MessageType))
+                if (m.IsNotification())
                 {
                     var (bounded, truncated) = ToolEventSanitizer.TruncateText(m.AiContent, MaxSnapshotMessageContentChars);
                     messages.Add(new SnapshotMessageDto(
@@ -681,7 +683,7 @@ public sealed class GatewaySessionWorkspaceController(
                     continue;
                 }
 
-                if (!string.IsNullOrEmpty(m.UserContent))
+                if (!string.IsNullOrEmpty(m.UserContent) && m.GetTaskBoundary() is null)
                 {
                     var (boundedUser, userTruncated) = ToolEventSanitizer.TruncateText(m.UserContent, MaxSnapshotMessageContentChars);
                     messages.Add(new SnapshotMessageDto(
@@ -754,15 +756,7 @@ public sealed class GatewaySessionWorkspaceController(
                     {
                         if (!mergedOut.Contains(item))
                         {
-                            if (mergedOut.Count < 200)
-                            {
-                                mergedOut.Add(item);
-                            }
-                            else
-                            {
-                                toolOutputsTruncated = true;
-                                break;
-                            }
+                            toolOutputsTruncated |= !GatewayToolHistoryEnvelope.RecordOutput(mergedOut, item, 200);
                         }
                     }
 
@@ -792,7 +786,8 @@ public sealed class GatewaySessionWorkspaceController(
                 channelState?.ActiveConversationId,
                 channelState?.PartialContent,
                 channelState?.PartialThinking,
-                channelState?.ActiveContentTruncated ?? false),
+                channelState?.ActiveContentTruncated ?? false,
+                channelState?.OutcomeJobId),
             Session: ToSessionDto(session),
             ActiveConversationId: resolvedConvId,
             Messages: messages,
@@ -851,17 +846,35 @@ public sealed class GatewaySessionWorkspaceController(
             (string?)(output["Tool"] ?? output["tool"]),
             (string?)(output["CommandTaskId"] ?? output["commandTaskId"]));
 
-    // The conversation picker needs only the card, not unrelated tools' transcripts.
-    internal static string? ReadSwarmHistory(string? stored)
+    private static List<JsonObject> CardOutputs(JsonArray outputs)
     {
-        if (stored is null || !stored.Contains("swarm_delegate", StringComparison.Ordinal)) return null;
+        var cards = new List<JsonObject>(2);
+        if (outputs.OfType<JsonObject>().LastOrDefault(IsSwarmOutput) is { } swarm) cards.Add(swarm);
+        JsonObject? jobs = null;
+        var longest = 0;
+        foreach (var output in outputs.OfType<JsonObject>())
+        {
+            var count = TurnBackgroundJobs.CountIds((string?)(output["Tool"] ?? output["tool"]),
+                (string?)(output["CommandTaskId"] ?? output["commandTaskId"]), (string?)(output["Stdout"] ?? output["stdout"]));
+            if (count <= longest) continue;
+            jobs = output;
+            longest = count;
+        }
+        if (jobs is not null) cards.Add(jobs);
+        return cards;
+    }
+
+    // The conversation picker needs only the cards, not unrelated tools' transcripts.
+    internal static string? ReadCardHistory(string? stored)
+    {
+        if (stored is null || (!stored.Contains("swarm_delegate", StringComparison.Ordinal) &&
+            !stored.Contains(TurnBackgroundJobs.Tool, StringComparison.Ordinal))) return null;
         try
         {
             if (JsonNode.Parse(stored) is not JsonObject history) return null;
-            if (history["outputs"] is JsonArray outputs &&
-                outputs.OfType<JsonObject>().LastOrDefault(IsSwarmOutput) is { } output)
+            if (history["outputs"] is JsonArray outputs && CardOutputs(outputs) is { Count: > 0 } cards)
             {
-                return new JsonObject { ["outputs"] = new JsonArray(output.DeepClone()) }.ToJsonString();
+                return new JsonObject { ["outputs"] = new JsonArray(cards.Select(card => card.DeepClone()).ToArray()) }.ToJsonString();
             }
 
             if (history["results"] is JsonArray results && results.OfType<JsonObject>().FirstOrDefault(row =>
@@ -892,13 +905,15 @@ public sealed class GatewaySessionWorkspaceController(
                 var outputs = envelope["outputs"] as JsonArray ?? [];
                 // Reserve room for the envelope and delimiters. Keep failures first when the budget runs out.
                 var remaining = MaxSnapshotMessageContentChars - 128;
-                // The progress snapshot is small and contains the only per-task status for this turn.
-                var swarm = outputs.OfType<JsonObject>().LastOrDefault(IsSwarmOutput);
+                // Reserve space for bounded, authoritative associations before trimming long tool results.
+                var cards = CardOutputs(outputs);
                 var retainedOutputs = new JsonArray();
-                if (swarm is not null && swarm.ToJsonString().Length + 1 <= remaining)
+                foreach (var card in cards)
                 {
-                    remaining -= swarm.ToJsonString().Length + 1;
-                    retainedOutputs.Add(swarm.DeepClone());
+                    var size = card.ToJsonString().Length + 1;
+                    if (size > remaining) continue;
+                    remaining -= size;
+                    retainedOutputs.Add(card.DeepClone());
                 }
                 var retainedResults = new List<(int Index, JsonObject Result)>();
                 var resultsTruncated = envelope["resultsTruncated"]?.GetValue<bool>() == true;
@@ -938,7 +953,7 @@ public sealed class GatewaySessionWorkspaceController(
 
                 foreach (var output in outputs)
                 {
-                    if (output is null || ReferenceEquals(output, swarm)) continue;
+                    if (output is null || output is JsonObject row && cards.Contains(row)) continue;
                     var size = output.ToJsonString().Length + 1;
                     if (size > remaining) continue;
                     retainedOutputs.Add(output.DeepClone());

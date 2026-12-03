@@ -17,7 +17,7 @@ namespace CodexFlow.Gateway;
 internal sealed class DailySwarm(ILLMExecutor executor, ILogger logger)
 {
     internal const string ToolName = "swarm_delegate";
-    private const string SendMessage = "SendMessage";
+    private const string SendMessage = CodexFlow.Services.Background.WorkerA2a.SendMessage;
     private const int MaxOutputChars = 4000;
     private static readonly JsonSerializerOptions WireJson = new()
     {

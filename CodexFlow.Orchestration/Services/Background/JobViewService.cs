@@ -4,6 +4,7 @@
 
 using CodexFlow.Application.Jobs;
 using CodexFlow.Application.Jobs.Dtos;
+using CodexFlow.Core.Gateway;
 using CodexFlow.Core.Models.Jobs;
 using CodexFlow.Core.Protocols;
 using CodexFlow.Core.Workers;
@@ -44,6 +45,7 @@ namespace CodexFlow.Services.Background
             // Try Redis first
             var redisData = await _hotView.GetAsync(jobId);
             var dbSnapshotRaw = await _jobs.FindViewAsync(jobId);
+            if (dbSnapshotRaw is not null) dbSnapshotRaw = ForCurrentAttempt(dbSnapshotRaw);
 
             var dbSnapshot = dbSnapshotRaw == null
                 ? null
@@ -83,7 +85,7 @@ namespace CodexFlow.Services.Background
                         dbSnapshotRaw.ErrorMessage)
                 };
             
-            if (redisData.Count > 0)
+            if (redisData.Count > 0 && !(dbSnapshotRaw is { Attempt: > 0 } && WorkerJobTypes.IsWorkerJobType(dbSnapshotRaw.JobType)))
             {
                 var dict = redisData;
                 var redisStatus = dict.GetValueOrDefault("Status", dbSnapshot?.Status ?? "Queued");
@@ -169,16 +171,43 @@ namespace CodexFlow.Services.Background
             return job;
         }
 
+        // The runner needs the previous result for recovery. Do not publish it as output of the queued/running retry.
+        private static JobViewSnapshot ForCurrentAttempt(JobViewSnapshot job) =>
+            job.Attempt > 0 && job.StatusCode is Domain.Jobs.BackgroundJobStatus.Queued or Domain.Jobs.BackgroundJobStatus.Running &&
+            WorkerJobTypes.IsWorkerJobType(job.JobType)
+                ? job with { ResultPayloadJson = null, ShortSummary = job.StatusCode == Domain.Jobs.BackgroundJobStatus.Queued
+                    ? "等待执行本次重试" : job.LatestCheckpointStep ?? "本次重试执行中" }
+                : job;
+
         private static bool IsTerminalStatus(string? status)
             => status is "Completed" or "Failed" or "Cancelled" or "FailedRecoveryNeeded";
 
         private static BackgroundJobDto WithPlanBinding(BackgroundJobDto view, JobViewSnapshot? job)
         {
-            if (job is not null &&
-                WorkerJobTypes.TryResolveWorkerType(job.JobType, out var workerType) &&
-                workerType is WorkerType.Forge or WorkerType.Explore &&
-                WorkerProjectionHelpers.ParseJson(job.PayloadJson) is { } payload &&
-                payload["planArtifactId"] is JValue { Value: string planId } &&
+            if (job is null || !WorkerJobTypes.TryResolveWorkerType(job.JobType, out var workerType))
+            {
+                return view;
+            }
+
+            var payload = WorkerProjectionHelpers.ParseJson(job.PayloadJson);
+            var title = TextValue(payload?["title"]) ?? TextValue(payload?["description"]);
+            if (title is not null)
+            {
+                var firstBreak = title.IndexOfAny(['\r', '\n']);
+                view.DisplayTitle = BoundedDisplayText(firstBreak < 0 ? title : title[..firstBreak], 96);
+            }
+            if (view.Status == "Completed" && job.Status == "Completed")
+            {
+                var result = WorkerProjectionHelpers.ParseJson(job.ResultPayloadJson);
+                // Verify's raw result is a structured report with command evidence; the runner projects its conclusion separately.
+                var conclusion = workerType == WorkerType.Verify
+                    ? TextValue(result?["verificationSummary"]) ?? TextValue(result?["summary"])
+                    : TextValue(result?["result"]);
+                view.ResultExcerpt = BoundedDisplayText(conclusion, 1500);
+            }
+
+            if (workerType is WorkerType.Forge or WorkerType.Explore &&
+                payload?["planArtifactId"] is JValue { Value: string planId } &&
                 payload["planVersion"] is JValue { Value: string version } &&
                 payload["planHash"] is JValue { Value: string hash } &&
                 !string.IsNullOrWhiteSpace(planId) &&
@@ -190,7 +219,32 @@ namespace CodexFlow.Services.Background
                 view.PlanHash = hash;
             }
 
+            view.Attempt = job.Attempt;
+            view.ManualRetryCount = (payload?["failureHistory"] as JArray)?.Count ?? 0;
+            view.MaxManualRetries = BackgroundJobService.MaxManualRetries;
+            CandidateCheckService.Project(view, job);
+            view.A2aTask = WorkerA2a.Project(view, job);
             return view;
+        }
+
+        private static string? TextValue(JToken? value) =>
+            value is JValue { Value: string text } && !string.IsNullOrWhiteSpace(text) ? text.Trim() : null;
+
+        internal static string? BoundedDisplayText(string? text, int limit)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return null;
+            // A whole JSON report or data block is not a prose excerpt.
+            if (text.StartsWith('{') || text.StartsWith("```json", StringComparison.OrdinalIgnoreCase)) return null;
+            if (text.StartsWith('[') && text.EndsWith(']'))
+            {
+                try { JArray.Parse(text); return null; }
+                catch (Newtonsoft.Json.JsonReaderException) { /* A Markdown link or plain text can begin with a bracket. */ }
+            }
+            var (safe, truncated) = ToolEventSanitizer.TruncateText(text, limit);
+            if (!truncated) return safe;
+            var end = limit - 1;
+            if (char.IsHighSurrogate(safe[end - 1])) end--;
+            return safe[..end] + "…";
         }
 
         /// <summary>
@@ -204,7 +258,7 @@ namespace CodexFlow.Services.Background
             // unless we specifically build one.
             var jobs = await _jobs.ReadSessionViewsAsync(sessionId);
 
-            return jobs.Select(job => WithPlanBinding(new BackgroundJobDto
+            return jobs.Select(ForCurrentAttempt).Select(job => WithPlanBinding(new BackgroundJobDto
             {
                 JobId = job.JobId,
                 SessionId = job.SessionId,

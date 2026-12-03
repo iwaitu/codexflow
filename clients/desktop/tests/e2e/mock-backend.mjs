@@ -412,6 +412,41 @@ process.stdin.on('end', () => {
 
         sendJson(202, { messageId: 'msg-1', sessionId: 'sess-mock-1' });
 
+        if (process.env.MOCK_BACKGROUND_JOB_TURNS === '1') {
+          const jobId = '01KBDJ7WR8F46W6BZQZM1H6M59';
+          if (state.jobs.length === 0) {
+            const reply = '已派发目录核查，完成后可在此查看。';
+            state.jobs.push({ jobId, sessionId: 'sess-mock-1', taskId: '目录核查', jobType: 'ExploreWorker', status: 'Running' });
+            const output = { tool: 'background_jobs', commandTaskId: 'jobs:' + 'a'.repeat(32), stdout: JSON.stringify([jobId]) };
+            broadcastSse('content', { type: 'content', content: reply });
+            broadcastSse('tool_output', { type: 'tool_output', ...output });
+            state.messages.push({ id: 'dispatch-reply', role: 'assistant', content: reply,
+              toolCallResult: JSON.stringify({ outputs: [output] }) });
+            persistState();
+            broadcastSse('done', { source: 'UserChat' });
+          } else {
+            const reply = Array.from({ length: 12 }, (_, i) => `核查事项 ${i + 1}。`).join('\n\n') + '\n\n第二轮正文观察点';
+            const delay = Number(process.env.MOCK_JOB_DELAY_MS || 1600);
+            broadcastSse('content', { type: 'content', content: reply });
+            setTimeout(() => {
+              Object.assign(state.jobs[0], {
+                status: 'Completed', displayTitle: '目录核查',
+                resultExcerpt: '目录核查结束。' + '已核对文件名和相对路径。'.repeat(30),
+              });
+              persistState();
+              broadcastSse('system_message', { noticeType: 'background_job_changed', jobId, content: '' });
+              broadcastSse('content', { outcomeJobId: jobId, content: '后台结果摘要' });
+              broadcastSse('done', { outcomeJobId: jobId, source: 'TaskCompleted' });
+            }, delay);
+            setTimeout(() => {
+              state.messages.push({ id: 'second-reply', role: 'assistant', content: reply });
+              persistState();
+              broadcastSse('done', { source: 'UserChat' });
+            }, delay * 2);
+          }
+          return;
+        }
+
         if (process.env.MOCK_TOOL_SEQUENCE === '1') {
           const reply = Array.from({ length: 36 }, (_, i) => `核对项目 ${i + 1}。`).join('\n\n') + '\n\n正文位置观察点';
           const delay = Number(process.env.MOCK_TOOL_DELAY_MS || 750);

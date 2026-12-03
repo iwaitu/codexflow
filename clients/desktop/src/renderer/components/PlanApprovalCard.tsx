@@ -13,7 +13,8 @@ interface PlanApprovalCardProps {
   jobs?: readonly BackgroundJob[];
   executionBackend: string | null;
   controlPlaneAvailable: boolean;
-  onSubmitted: () => void;
+  onRefreshPlan: () => void | Promise<void>;
+  exitPlanModeForExecution?: (planIdentity: string) => Promise<string | null>;
   onRequestSwitchManaged?: () => void;
   approvalPromptTarget?: HTMLElement | null;
   onDismissApprovalPrompt?: () => void;
@@ -41,7 +42,8 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = ({
   jobs = [],
   executionBackend,
   controlPlaneAvailable,
-  onSubmitted,
+  onRefreshPlan,
+  exitPlanModeForExecution,
   onRequestSwitchManaged,
   approvalPromptTarget,
   onDismissApprovalPrompt,
@@ -56,6 +58,7 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = ({
   const isActionable = plan.status === 'ReadyForApproval' || plan.status === 'Approved';
   const isLocal = executionBackend === 'Local';
   const planIdentity = planApprovalIdentity(plan);
+  const approveLabel = t(exitPlanModeForExecution ? 'planPrompt.exitAndApprove' : 'planPrompt.agree');
   const executionStatusByTask = new Map<string, string>();
   // The session job list is ordered by creation time, newest first.
   for (const job of jobs) {
@@ -84,28 +87,36 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = ({
       planOnly: '仅保留计划，不执行。',
     };
     try {
-      const res = await window.codexflow.submitPlanChatAction({
-        sessionId,
-        conversationId: conversationId ?? undefined,
-        message: message ?? labelMap[action],
-        structuredAction: {
-          action,
-          planArtifactId: plan.planArtifactId,
-          planVersion: plan.version,
-          planHash: plan.markdownHash,
-          writeScopeHash: plan.writeScopeHash ?? undefined,
-          idempotencyKey: `${plan.planArtifactId}-${plan.version}-${action}-${Date.now()}`,
-          startExecution,
-          allowCompatibleDependencyRemediation:
-            action === 'approve' && executionBackend === 'Docker' && repairConsent === planIdentity ? true : undefined,
-        },
-      });
-      if (!res.ok) {
-        setError(res.errorMessage || `提交计划操作失败 (${res.status})`);
-        return;
+      if (exitPlanModeForExecution && startExecution && (action === 'approve' || action === 'execute')) {
+        const failure = await exitPlanModeForExecution(planIdentity);
+        if (failure) {
+          setError(failure);
+          return;
+        }
       }
-      onDismissApprovalPrompt?.();
-      onSubmitted();
+      const allowRepair = action === 'approve' && executionBackend === 'Docker' && repairConsent === planIdentity;
+      try {
+        const res = await window.codexflow.submitPlanChatAction({
+          sessionId,
+          conversationId: conversationId ?? undefined,
+          message: message ?? labelMap[action],
+          structuredAction: {
+            action,
+            planArtifactId: plan.planArtifactId,
+            planVersion: plan.version,
+            planHash: plan.markdownHash,
+            writeScopeHash: plan.writeScopeHash ?? undefined,
+            idempotencyKey: JSON.stringify([planIdentity, action, startExecution, allowRepair]),
+            startExecution,
+            allowCompatibleDependencyRemediation: allowRepair || undefined,
+          },
+        });
+        if (!res.ok) {
+          setError(res.errorMessage || `提交计划操作失败 (${res.status})`);
+        }
+      } finally {
+        await onRefreshPlan();
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -133,9 +144,9 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = ({
                 {t('planPrompt.later')}
               </button>
               <button type="button" disabled={submitting || !controlPlaneAvailable || !!plan.hostRefusal}
-                onClick={() => void submitAction('approve', true, t('planPrompt.agree'))}
+                onClick={() => void submitAction('approve', true, approveLabel)}
                 className="rounded-lg bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-500 disabled:opacity-40">
-                {t('planPrompt.agree')}
+                {approveLabel}
               </button>
             </div>
           </div>
@@ -232,7 +243,7 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = ({
                 className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
               >
                 <Play className="h-3.5 w-3.5" />
-                批准并执行
+                {exitPlanModeForExecution ? approveLabel : '批准并执行'}
               </button>
               <button
                 type="button"
@@ -262,7 +273,7 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = ({
               className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
             >
               <Play className="h-3.5 w-3.5" />
-              开始执行
+              {exitPlanModeForExecution ? t('planPrompt.exitAndExecute') : '开始执行'}
             </button>
           )}
           {!controlPlaneAvailable && (

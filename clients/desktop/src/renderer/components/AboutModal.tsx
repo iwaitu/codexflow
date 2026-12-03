@@ -52,7 +52,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
     };
   }, [open, clientVersion]);
 
-  const displayVersion = resolvedVersion || hostVersion || '0.1.18';
+  const displayVersion = resolvedVersion || hostVersion || '—';
 
   const handleOpenProjectUrl = () => {
     void window.codexflow?.openExternal?.(APP_METADATA.projectUrl);
