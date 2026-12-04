@@ -166,7 +166,9 @@ export const JobsPanel: React.FC<JobsPanelProps> = ({
 
                 {receipt?.failureCode && (
                   <p className="mt-2 break-words text-[11px] text-rose-200">
-                    验收失败 · {receipt.failureCode}
+                    {receipt.failureCode === 'ArtifactPlanUnverified'
+                      ? '此作业未关联已批准的计划，无法核验产物。'
+                      : `验收失败 · ${receipt.failureCode}`}
                     {receipt.message && receipt.message !== receipt.failureCode ? ` · ${receipt.message}` : ''}
                   </p>
                 )}

@@ -15,7 +15,7 @@ import { parseModelSettingsInput } from '../lib/modelSettingsForm';
 import { usePreferencesStore } from '../stores/usePreferencesStore';
 import { AppUpdatePanel } from './AppUpdatePanel';
 import { EnvironmentCheckPanel } from './EnvironmentCheckPanel';
-import { MaxContextField } from './MaxContextField';
+import { ModelContextWindow } from './ModelContextWindow';
 import { ChatGptConnectionPanel } from './ChatGptConnectionPanel';
 
 export { isRelaxingPermission };
@@ -74,9 +74,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [apiUrl, setApiUrl] = useState(modelSettings?.apiUrl ?? '');
   const [apiMode, setApiMode] = useState(modelSettings?.apiMode ?? 'ChatCompletions');
   const [model, setModel] = useState(modelSettings?.model ?? '');
-  const [maxTokensLength, setMaxTokensLength] = useState(
-    modelSettings?.maxTokensLength != null ? String(modelSettings.maxTokensLength) : '',
-  );
   const [temperature, setTemperature] = useState(
     modelSettings?.temperature != null ? String(modelSettings.temperature) : '',
   );
@@ -163,7 +160,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setApiUrl(modelSettings?.apiUrl ?? '');
     setApiMode(modelSettings?.apiMode ?? 'ChatCompletions');
     setModel(modelSettings?.model ?? '');
-    setMaxTokensLength(modelSettings?.maxTokensLength != null ? String(modelSettings.maxTokensLength) : '');
     setTemperature(modelSettings?.temperature != null ? String(modelSettings.temperature) : '');
     setTopP(modelSettings?.topP != null ? String(modelSettings.topP) : '');
     setApiKey('');
@@ -252,11 +248,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
   const handleModelSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (modelSettings?.authMode === 'ChatGPT') return;
     const parsed = parseModelSettingsInput({
       apiUrl,
       apiMode,
       model,
-      maxTokensLength,
       temperature,
       topP,
       apiKey,
@@ -274,9 +270,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setError(null);
     setNotice(null);
     try {
-      const res = await window.codexflow.updateModelSettings(modelSettings?.authMode === 'ChatGPT'
-        ? { maxTokensLength: parsed.payload.maxTokensLength }
-        : parsed.payload);
+      const res = await window.codexflow.updateModelSettings(parsed.payload);
       if (!res.ok) {
         setError(res.errorMessage || `模型配置保存失败 (${res.status})`);
         return;
@@ -449,8 +443,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <ChatGptConnectionPanel authMode={modelSettings?.authMode ?? 'ApiKey'}
                 disabled={!controlPlaneAvailable} onUpdated={onUpdated} />
               {modelSettings?.authMode === 'ChatGPT' && <p className="text-sky-300">当前使用 ChatGPT 订阅。模型可在输入框底部切换；下方 API Key 配置保留供切换使用。</p>}
-              {modelSettings?.authMode === 'ChatGPT' && <MaxContextField value={maxTokensLength} onChange={setMaxTokensLength}
-                helperText="用于计算上下文占用和自动压缩阈值，请按所选模型的上下文窗口设置。" />}
+              <ModelContextWindow tokens={modelSettings?.contextWindowTokens} />
               <fieldset disabled={modelSettings?.authMode === 'ChatGPT'} className="space-y-3 disabled:opacity-50">
               <label className="block">
                 <span className="mb-1 block text-slate-300">ApiUrl</span>
@@ -483,12 +476,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </select>
                 </label>
               </div>
-
-              {modelSettings?.authMode !== 'ChatGPT' && <MaxContextField
-                value={maxTokensLength}
-                onChange={setMaxTokensLength}
-                helperText="留空则保持当前设置不变；用于计算上下文占用并作为 85% 自动压缩阈值依据（单位：tokens）。"
-              />}
 
               <div className="grid grid-cols-2 gap-3">
                 <label className="block">
@@ -566,7 +553,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               {notice && <div className="text-emerald-300">{notice}</div>}
               {error && <div className="text-rose-300">{error}</div>}
               </fieldset>
-              <div className="flex justify-end">
+              {modelSettings?.authMode !== 'ChatGPT' && <div className="flex justify-end">
                 <button
                   type="submit"
                   disabled={saving || !controlPlaneAvailable}
@@ -574,7 +561,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 >
                   {t('settings.saveModel')}
                 </button>
-              </div>
+              </div>}
             </form>
           )}
 

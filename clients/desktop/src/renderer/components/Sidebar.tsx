@@ -7,6 +7,7 @@ import {
   ChevronRight,
   FolderOpen,
   FolderPlus,
+  GitBranch,
   MessageSquare,
   PanelLeftClose,
   PanelLeftOpen,
@@ -18,6 +19,7 @@ import {
 import type { ConversationSummary, SessionSummary } from '../lib/apiClient';
 import { useI18n } from '../lib/i18n';
 import { CodexFlowBrand } from './CodexFlowBrand';
+import { CloneRepositoryDialog } from './CloneRepositoryDialog';
 
 interface SidebarProps {
   sessions: SessionSummary[];
@@ -38,6 +40,7 @@ interface SidebarProps {
   onCreateSession: () => Promise<void>;
   onOpenDailyAssistant?: () => Promise<void>;
   onOpenFolder: () => Promise<void>;
+  onCloneRepository?: (url: string, path: string) => Promise<void>;
   onRenameSession: (sessionId: string, name: string) => Promise<void>;
   onArchiveSession: (sessionId: string) => Promise<void>;
   onDeleteSession: (sessionId: string) => Promise<void>;
@@ -66,6 +69,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCreateSession,
   onOpenDailyAssistant,
   onOpenFolder,
+  onCloneRepository,
   onRenameSession,
   onArchiveSession,
   onDeleteSession,
@@ -76,6 +80,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 }) => {
   const { t } = useI18n();
   const [collapsed, setCollapsed] = useState(false);
+  const [cloneDialogOpen, setCloneDialogOpen] = useState(false);
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
   const [editingConvId, setEditingConvId] = useState<string | null>(null);
@@ -269,6 +274,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {t('sidebar.openFolder')}
           </button>
         </div>
+        {onCloneRepository && (
+          <>
+            <button
+              type="button"
+              disabled={!controlPlaneAvailable}
+              onClick={() => setCloneDialogOpen(true)}
+              className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800 disabled:opacity-40"
+            >
+              <GitBranch className="h-3.5 w-3.5" />
+              {t('sidebar.cloneRepository')}
+            </button>
+            {cloneDialogOpen && <CloneRepositoryDialog onClose={() => setCloneDialogOpen(false)} onClone={onCloneRepository} />}
+          </>
+        )}
       </div>
 
       {workspaceError && (

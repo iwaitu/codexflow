@@ -43,7 +43,7 @@ public static class TrustedExecutionContextFactory
         string userId,
         string sessionId,
         string jobId,
-        string taskId,
+        string? taskId,
         int attempt,
         string workspaceRoot,
         string? baseCommit,
@@ -57,7 +57,8 @@ public static class TrustedExecutionContextFactory
             UserId = userId,
             SessionId = sessionId,
             JobId = jobId,
-            TaskId = taskId,
+            // Ad hoc jobs can be persisted with an empty task ID. The host-issued job ID identifies that task.
+            TaskId = string.IsNullOrWhiteSpace(taskId) ? jobId : taskId,
             AttemptId = $"{jobId}:{attempt}",
             WorkspaceRoot = workspaceRoot,
             BaseCommit = baseCommit,

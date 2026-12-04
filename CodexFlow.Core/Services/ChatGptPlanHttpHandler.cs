@@ -40,6 +40,23 @@ public sealed class ChatGptPlanHttpHandler(ChatGptConnectionService connection, 
             }
         if (body["tools"] is JArray tools)
         {
+            if (body["tool_choice"] is JObject choice && choice.Value<string>("type") is "function" or "custom")
+            {
+                var selected = tools.OfType<JObject>().SingleOrDefault(t =>
+                    t.Value<string>("type") == choice.Value<string>("type") &&
+                    t.Value<string>("name") == choice.Value<string>("name"));
+                if (selected is not null)
+                {
+                    // A flat named choice cannot address a function after it is moved into a namespace.
+                    // Expose only the requested tool for this round, and require a single invocation.
+                    selected.Remove();
+                    tools.Clear();
+                    tools.Add(selected);
+                    body["tool_choice"] = "required";
+                    body["parallel_tool_calls"] = false;
+                }
+            }
+
             var local = tools.OfType<JObject>().Where(t => t.Value<string>("type") is "function" or "custom").ToArray();
             foreach (var tool in local) tool.Remove();
             if (local.Length > 0) tools.Add(new JObject { ["type"] = "namespace", ["name"] = "codexflow",

@@ -1453,6 +1453,26 @@
               }
             }
           },
+          "409": {
+            "description": "Conflict",
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayErrorResponse"
+                }
+              },
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayErrorResponse"
+                }
+              },
+              "text/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayErrorResponse"
+                }
+              }
+            }
+          },
           "503": {
             "description": "Service Unavailable",
             "content": {
@@ -10481,6 +10501,15 @@
           },
           "label": {
             "type": "string"
+          },
+          "contextWindowTokens": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
           }
         }
       },
@@ -10570,6 +10599,15 @@
           "authMode": {
             "type": "string",
             "default": "ApiKey"
+          },
+          "contextWindowTokens": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
           }
         }
       },
@@ -10583,6 +10621,12 @@
             "type": "string"
           },
           "name": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "repositoryUrl": {
             "type": [
               "null",
               "string"
@@ -13275,6 +13319,12 @@
             "type": [
               "null",
               "string"
+            ]
+          },
+          "outcomeSummaryOnly": {
+            "type": [
+              "null",
+              "boolean"
             ]
           }
         }

@@ -1976,7 +1976,7 @@ namespace CodexFlow.Services.Background
                 var loggingSink = new LoggingQueryRuntimeEventSink(_logger);
                 var sink = CreateRuntimeEventSink(sp, sessionId, job.JobId, job.TaskId, _logger, loggingSink);
                 var trustedExecution = CodexFlow.Core.Execution.TrustedExecutionContextFactory.ForJob(
-                    userId, sessionId, job.JobId, job.TaskId ?? job.JobId, job.Attempt,
+                    userId, sessionId, job.JobId, job.TaskId, job.Attempt,
                     Path.GetFullPath(workspacePath), baseCommit: null, taskScope: null,
                     deadline: DateTimeOffset.UtcNow.AddMinutes(30));
                 var executionAccessor = sp.GetService<CodexFlow.Core.Execution.ITrustedExecutionContextAccessor>()
@@ -2659,7 +2659,7 @@ namespace CodexFlow.Services.Background
                     var loggingSink = new LoggingQueryRuntimeEventSink(_logger);
                     var sink = CreateRuntimeEventSink(sp, sessionId, job.JobId, job.TaskId, _logger, loggingSink);
                     var trustedExecution = CodexFlow.Core.Execution.TrustedExecutionContextFactory.ForJob(
-                        userId, sessionId, job.JobId, job.TaskId ?? job.JobId, job.Attempt,
+                        userId, sessionId, job.JobId, job.TaskId, job.Attempt,
                         Path.GetFullPath(activeWorkspacePath),
                         CodexFlow.Core.Execution.PinnedCommitSnapshotBuilder.IsFullCommitId(baseHead) ? baseHead : null,
                         enableTaskFileScopeGuard ? taskFileScope : null,

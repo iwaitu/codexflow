@@ -174,6 +174,13 @@ public sealed class QreV2BackedQueryRuntimeEngine : IQueryRuntimeEngine
                 ContextManager = new QreV2.RuntimeContextManager(CreateContextOptions(_contextOptions)),
                 AuditSink = auditSink,
                 AuditFailureMode = QreV2.RuntimeAuditFailureMode.FailClosed,
+                ToolFinalization = request.EntryPoint == QueryLoopEntryPoint.GatewayMessageProcessor && tools.Length > 0 && request.MaxRounds > 1
+                    ? new QreV2.RuntimeToolFinalizationPolicy
+                    {
+                        Instruction = "本轮只剩最后一步。请根据已取得的工具结果直接回复，说明已完成的工作、已知结果和剩余事项。" +
+                                      "若后台作业仍在运行，请报告其状态，等作业回执给出实际结果。"
+                    }
+                    : null,
                 ToolApproval = request.InterventionHook == null
                     ? null
                     : new CodexFlowV2ToolApproval(),

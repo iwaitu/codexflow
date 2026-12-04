@@ -191,6 +191,7 @@ builder.Services.AddSingleton<CodexFlow.Core.Configuration.IModelSettingsService
 builder.Services.AddSingleton(sp => new CodexFlow.Core.Services.ChatGptConnectionService(
     Path.Combine(Path.GetDirectoryName(globalSettingsPath)!, "chatgpt-auth.json"),
     sp.GetRequiredService<CodexFlow.Core.Configuration.IModelSettingsService>(), builder.Configuration));
+builder.Services.AddHostedService<ModelCatalogWarmup>();
 builder.Services.AddSingleton<CodexFlow.Core.Configuration.IExecutionSettingsService>(executionSettingsService);
 builder.Services.AddSingleton<CodexFlow.Core.Configuration.IWorkspaceSettingsService>(_ =>
     new CodexFlow.Core.Configuration.WorkspaceSettingsService(globalSettingsPath));

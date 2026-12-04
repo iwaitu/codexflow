@@ -116,7 +116,11 @@ namespace CodexFlow.Application
             => AppendMessageAsync(userId, conversationId, userContent, aiContent, tokenUsed, model, replayId, systemPrompt,
                 thinkingContent, null, nameof(AddMessage));
 
-        private async Task AppendMessageAsync(
+        public Task<string?> AddWorkerCompletionAsync(string userId, string conversationId, string content, string boundary)
+            => AppendMessageAsync(userId, conversationId, string.Empty, content, 0, "codex-v2", string.Empty, boundary,
+                null, null, nameof(AddWorkerCompletionAsync));
+
+        private async Task<string?> AppendMessageAsync(
             string userId,
             string conversationId,
             string userContent,
@@ -146,10 +150,12 @@ namespace CodexFlow.Application
                     Created = DateTime.UtcNow,
                 };
                 await _conversationMessages.AppendAsync(userId, model, message);
+                return message.Id;
             }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "{Operation} failed", operation);
+                return null;
             }
         }
 

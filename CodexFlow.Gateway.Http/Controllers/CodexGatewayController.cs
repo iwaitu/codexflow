@@ -7,6 +7,7 @@ using CodexFlow.Application;
 using CodexFlow.Core.Abstractions;
 using CodexFlow.Core.Configuration;
 using CodexFlow.Core.Documents;
+using CodexFlow.Core.Execution;
 using CodexFlow.Core.Execution.Approval;
 using CodexFlow.Core.Gateway;
 using CodexFlow.Core.Services;
@@ -252,7 +253,15 @@ public class CodexGatewayController : GatewayEndpointHandler
             return StatusCode(503, new GatewayErrorResponse("settings_unavailable", "Workspace settings persistence is not configured on this host."));
         }
 
-        var addedToAllowedRoots = _workspaceSettingsService.AddAllowedLocalRepositoryRoot(decision.CanonicalPath);
+        var workspacePath = decision.CanonicalPath;
+        if (request.RepositoryUrl is not null)
+        {
+            var (path, error) = await CloneWorkspaceAsync(request.RepositoryUrl, workspacePath, admissionEnv, ct).ConfigureAwait(false);
+            if (error is not null) return error;
+            workspacePath = path!;
+        }
+
+        var addedToAllowedRoots = _workspaceSettingsService.AddAllowedLocalRepositoryRoot(workspacePath);
         string sessionId;
         string workspaceName;
         bool created;
@@ -260,7 +269,7 @@ public class CodexGatewayController : GatewayEndpointHandler
         {
             (sessionId, workspaceName, created) = await _chatService.CreateOrOpenExternalWorkspaceSession(
                 userId,
-                decision.CanonicalPath,
+                workspacePath,
                 request.Name).ConfigureAwait(false);
         }
         catch (InvalidOperationException ex)
@@ -268,7 +277,7 @@ public class CodexGatewayController : GatewayEndpointHandler
             return Conflict(new GatewayErrorResponse("daily_external_workspace_forbidden", ex.Message));
         }
 
-        await _sessionManager.GetOrCreateSessionAsync(sessionId, userId, decision.CanonicalPath, (Uri?)null).ConfigureAwait(false);
+        await _sessionManager.GetOrCreateSessionAsync(sessionId, userId, workspacePath, (Uri?)null).ConfigureAwait(false);
         if (created && _workspaceVectorStoreService is not null)
         {
             await _workspaceVectorStoreService.EnsureCollectionAsync(sessionId).ConfigureAwait(false);
@@ -283,7 +292,7 @@ public class CodexGatewayController : GatewayEndpointHandler
             0,
             FullTextAuditLogger.Fields(
                 ("userId", userId),
-                ("workspacePath", decision.CanonicalPath),
+                ("workspacePath", workspacePath),
                 ("workspaceName", workspaceName),
                 ("created", created),
                 ("addedToAllowedRoots", addedToAllowedRoots),
@@ -293,7 +302,7 @@ public class CodexGatewayController : GatewayEndpointHandler
         {
             var auditId = $"ws-{Guid.NewGuid():N}";
             var payloadJson = JsonSerializer.Serialize(
-                new WorkspaceOpenedAuditPayload(userId, decision.CanonicalPath, workspaceName, created,
+                new WorkspaceOpenedAuditPayload(userId, workspacePath, workspaceName, created,
                     addedToAllowedRoots, selfApprovalProtection),
                 StreamingGatewayJsonContext.Default.WorkspaceOpenedAuditPayload);
             await _auditStore.StartAsync(new WorkflowRunRecord
@@ -303,7 +312,7 @@ public class CodexGatewayController : GatewayEndpointHandler
                 SkillName = "gateway",
                 SessionId = sessionId,
                 UserId = userId,
-                WorkspacePath = decision.CanonicalPath,
+                WorkspacePath = workspacePath,
                 Status = "completed",
                 Output = payloadJson,
                 CompletedAtUtc = DateTime.UtcNow
@@ -314,9 +323,85 @@ public class CodexGatewayController : GatewayEndpointHandler
         return Ok(new OpenLocalWorkspaceResponse(
             sessionId,
             workspaceName,
-            decision.CanonicalPath,
+            workspacePath,
             created,
             addedToAllowedRoots));
+    }
+
+    private async Task<(string? Path, IResult? Error)> CloneWorkspaceAsync(
+        string repositoryUrl, string parent, WorkspaceAdmissionEnvironment environment, CancellationToken ct)
+    {
+        if (!Uri.TryCreate(repositoryUrl.Trim(), UriKind.Absolute, out var source) ||
+            !string.Equals(source.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) ||
+            string.IsNullOrEmpty(source.Host) || source.UserInfo.Length != 0 || source.Query.Length != 0 || source.Fragment.Length != 0)
+        {
+            return (null, BadRequest(new GatewayErrorResponse("invalid_repository_url", "Enter an HTTPS Git repository URL without credentials or query parameters.")));
+        }
+
+        var name = Uri.UnescapeDataString(source.AbsolutePath.TrimEnd('/').Split('/')[^1]);
+        if (name.EndsWith(".git", StringComparison.OrdinalIgnoreCase)) name = name[..^4];
+        if (!WorkspacePath.TryNormalizeStrict(name, out var normalized, out _) || name != normalized ||
+            name.Contains('/') || WorkspacePath.IsProtected(name) || name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+        {
+            return (null, BadRequest(new GatewayErrorResponse("invalid_repository_name", "The URL must end with a valid local project folder name.")));
+        }
+
+        var destination = Path.Combine(parent, name);
+        if (Path.Exists(destination))
+        {
+            return (null, Conflict(new GatewayErrorResponse("clone_destination_exists", "A folder or file with that name already exists. Open the existing folder or choose another location.")));
+        }
+
+        var git = HttpContext.RequestServices.GetService<IGitService>();
+        if (git is null)
+        {
+            return (null, StatusCode(503, new GatewayErrorResponse("git_unavailable", "Git is not configured on this host.")));
+        }
+
+        var staging = Path.Combine(parent, $".codexflow-clone-{Guid.NewGuid():N}");
+        var checkout = Path.Combine(staging, "checkout");
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            Directory.CreateDirectory(staging);
+            if (!await git.CloneRepositoryAsync(source, checkout).ConfigureAwait(false))
+            {
+                return (null, BadRequest(new GatewayErrorResponse("clone_failed", "Git could not clone the repository. Check the URL, network and repository access.")));
+            }
+
+            var staged = LocalWorkspaceAdmissionPolicy.Evaluate(checkout, environment);
+            if (!staged.Allowed)
+            {
+                return (null, BadRequest(new GatewayErrorResponse($"workspace_denied:{staged.Reason}", staged.Message)));
+            }
+
+            // Publish only a completed checkout. Directory.Move fails if a competing clone already published the name.
+            Directory.Move(checkout, destination);
+            var result = LocalWorkspaceAdmissionPolicy.Evaluate(destination, environment);
+            return result.Allowed
+                ? (result.CanonicalPath, null)
+                : (null, BadRequest(new GatewayErrorResponse($"workspace_denied:{result.Reason}", result.Message)));
+        }
+        catch (IOException) when (Path.Exists(destination))
+        {
+            return (null, Conflict(new GatewayErrorResponse("clone_destination_exists", "The destination is already in use. Open it or choose another location.")));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Could not publish cloned workspace in {Parent}", parent);
+            return (null, BadRequest(new GatewayErrorResponse("clone_destination_unavailable", "Could not write to the selected folder.")));
+        }
+        finally
+        {
+            if (Directory.Exists(staging))
+            {
+                try { Directory.Delete(staging, recursive: true); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _logger.LogWarning(ex, "Could not clean clone staging folder {Path}", staging);
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -1381,7 +1466,8 @@ public class BootstrapRequest
 
 public sealed record OpenLocalWorkspaceRequest(
     string Path,
-    string? Name = null);
+    string? Name = null,
+    string? RepositoryUrl = null);
 
 public sealed record OpenLocalWorkspaceResponse(
     string SessionId,

@@ -73,6 +73,31 @@ describe('background job links', () => {
     expect(useAppStore.getState().messages.at(-1)).toMatchObject({ role: 'assistant', jobIds: [job], jobBatchId: batch });
   });
 
+  it('shows a saved worker completion once in its own conversation without ending a foreground reply', () => {
+    const store = useAppStore.getState();
+    store.startNewConversation('work');
+    store.appendOptimisticUserMessage('正在处理另一项请求');
+    send('content', { content: '前台回复' });
+
+    const outcome = { outcomeJobId: job, outcomeConversationId: 'work', outcomeSummaryOnly: true };
+    send('content', { ...outcome, content: '尚未保存的后台片段' });
+    send('done', outcome);
+    const summary = {
+      ...outcome,
+      noticeType: 'worker_completion_summary',
+      messageId: 'persisted-completion_a',
+      content: '修复已完成，测试通过。',
+    };
+    send('system_message', { ...summary, conversationId: 'other' });
+    expect(useAppStore.getState().messages).toHaveLength(1);
+    send('system_message', { ...summary, conversationId: 'work' });
+    send('system_message', { ...summary, conversationId: 'work' });
+
+    expect(useAppStore.getState()).toMatchObject({ isTurnRunning: true, streamingContent: '前台回复' });
+    expect(useAppStore.getState().messages).toHaveLength(2);
+    expect(useAppStore.getState().messages.at(-1)).toMatchObject({ id: summary.messageId, role: 'assistant', content: summary.content });
+  });
+
   it('links the same job to two distinct turns and ignores a late batch before and after the second dispatch', () => {
     const store = useAppStore.getState();
     const nextBatch = 'jobs:ffffffffffffffffffffffffffffffff';

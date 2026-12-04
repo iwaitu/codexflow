@@ -15,7 +15,7 @@ import { StatusBar } from './components/StatusBar';
 import { UpdateModal } from './components/UpdateModal';
 import { WelcomeWizardModal } from './components/WelcomeWizardModal';
 import { WorkspaceInspector } from './components/WorkspaceInspector';
-import { isLocalBackendConnection, type AppUpdateState } from '@shared/ipc';
+import { isLocalBackendConnection, type AppUpdateState, type OpenLocalWorkspacePayload } from '@shared/ipc';
 import { ApiError, apiClient, type ConversationSummary } from './lib/apiClient';
 import { toChatMessages } from './lib/sessionRecovery';
 import {
@@ -226,11 +226,19 @@ export const App: React.FC = () => {
     staleTime: 60_000,
   });
 
+  const catalogUpdatedAt = modelCatalogQuery.dataUpdatedAt;
+  useEffect(() => {
+    if (!catalogUpdatedAt) return;
+    void queryClient.invalidateQueries({ queryKey: ['model-settings'] });
+    void refreshContextWindow();
+  }, [catalogUpdatedAt, queryClient, refreshContextWindow]);
+
   const changeComposerModel = async (model: string) => {
     const result = await window.codexflow.updateModelSettings({ model });
     if (!result.ok) throw new Error(result.errorMessage ?? '模型切换失败。');
     await queryClient.invalidateQueries({ queryKey: ['model-settings'] });
     await queryClient.invalidateQueries({ queryKey: ['system-status'] });
+    await refreshContextWindow();
   };
 
   const browserSettingsQuery = useQuery({
@@ -945,17 +953,24 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleOpenFolder = async () => {
-    setWorkspaceError(null);
-    const folder = await window.codexflow.pickFolder();
-    if (!folder) return;
-    const res = await window.codexflow.openLocalWorkspace({ path: folder });
+  const openWorkspace = async (request: OpenLocalWorkspacePayload) => {
+    const res = await window.codexflow.openLocalWorkspace(request);
     if (!res.ok || !res.data) {
-      setWorkspaceError(res.errorMessage || `无法打开该目录 (${res.status})`);
-      return;
+      throw new Error(res.errorMessage || `无法打开工作区 (${res.status})`);
     }
+    setPrimaryView('chat');
     setActiveSession(res.data.sessionId);
     void queryClient.invalidateQueries({ queryKey: ['sessions'] });
+  };
+
+  const handleOpenFolder = async () => {
+    setWorkspaceError(null);
+    try {
+      const folder = await window.codexflow.pickFolder();
+      if (folder) await openWorkspace({ path: folder });
+    } catch (error) {
+      setWorkspaceError(error instanceof Error ? error.message : String(error));
+    }
   };
 
   const handleSelectConversation = async (conversationId: string, targetSessionId?: string) => {
@@ -1398,6 +1413,7 @@ export const App: React.FC = () => {
           onCreateSession={() => handleCreateSession('daily')}
           onOpenDailyAssistant={handleOpenDailyAssistant}
           onOpenFolder={handleOpenFolder}
+          onCloneRepository={(repositoryUrl, path) => openWorkspace({ path, repositoryUrl })}
           onRenameSession={async (sid, name) => {
             if (!auth) return;
             setWorkspaceError(null);

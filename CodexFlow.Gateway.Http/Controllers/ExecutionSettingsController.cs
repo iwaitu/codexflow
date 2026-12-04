@@ -37,7 +37,8 @@ public sealed record ModelSettingsDto(
     bool SupportsMultimodal = false,
     string? MultimodalProbeStatus = null,
     string? MultimodalProbeMessage = null,
-    string AuthMode = "ApiKey");
+    string AuthMode = "ApiKey",
+    int? ContextWindowTokens = null);
 
 public sealed record UpdateModelSettingsRequest(
     string? ApiUrl = null,
@@ -263,16 +264,29 @@ public sealed class ExecutionSettingsController(
 
         try
         {
-            var authMode = request.AuthMode ?? modelSettingsService.Read().AuthMode;
+            var current = modelSettingsService.Read();
+            var existingCreds = modelSettingsService.ReadProbeCredentials();
+            var modelConfig = configuration?.GetSection(ModelSettingsService.SectionName);
+            var authMode = request.AuthMode ?? current.AuthMode;
+            var effectiveApiUrl = request.ApiUrl ?? existingCreds.EndpointTemplate ?? modelConfig?["ApiUrl"];
+            var effectiveApiMode = request.ApiMode ?? existingCreds.ApiMode ?? modelConfig?["ApiMode"];
+            var effectiveModel = request.Model ?? existingCreds.Model ?? modelConfig?["Model"];
+            var effectiveApiKey = request.ApiKey ?? existingCreds.ApiKey ?? modelConfig?["ApiKey"];
             if (authMode == "ChatGPT")
             {
                 if (chatGptConnection is null) return GetChatGptConnection();
                 var choices = await chatGptConnection.ListChatGptModelsAsync(ct).ConfigureAwait(false);
-                var selectedModel = request.Model ?? modelSettingsService.Read().Model;
-                if (!choices.Any(m => m.Id == selectedModel))
+                var selectedModel = request.Model ?? current.Model ?? modelConfig?["ChatGPTModel"];
+                if (selectedModel is null || !choices.Any(m => m.Id == selectedModel))
                     return BadRequest(new SettingsErrorDto("model_unavailable", "该模型不在当前账号的可用列表中。"));
+                await chatGptConnection.DetectModelWindowAsync(null, null, selectedModel, true, fetchCatalog: false, ct).ConfigureAwait(false);
             }
-            var existingCreds = modelSettingsService.ReadProbeCredentials();
+            else if (chatGptConnection is not null && !string.IsNullOrWhiteSpace(effectiveModel) &&
+                (request.Model is not null || request.ApiUrl is not null || request.ApiKey is not null || request.AuthMode is not null))
+            {
+                await chatGptConnection.DetectModelWindowAsync(effectiveApiUrl, effectiveApiKey, effectiveModel, false, fetchCatalog: true, ct)
+                    .ConfigureAwait(false);
+            }
             var updated = modelSettingsService.Update(new ModelSettingsUpdate(
                 EndpointTemplate: request.ApiUrl,
                 ApiMode: request.ApiMode,
@@ -292,11 +306,6 @@ public sealed class ExecutionSettingsController(
                 contextCompressionTriggerOptions.ModelMaxContextTokens = updated.MaxTokensLength.Value;
             }
             if (updated.AuthMode == "ChatGPT") return Ok(ToModelDto(updated));
-
-            var effectiveApiUrl = request.ApiUrl ?? existingCreds.EndpointTemplate;
-            var effectiveApiMode = request.ApiMode ?? existingCreds.ApiMode;
-            var effectiveModel = request.Model ?? existingCreds.Model;
-            var effectiveApiKey = request.ApiKey ?? existingCreds.ApiKey;
 
             if (multimodalProbe is not null
                 && !string.IsNullOrWhiteSpace(effectiveApiUrl)
@@ -415,7 +424,7 @@ public sealed class ExecutionSettingsController(
             PreflightIssues: []));
     }
 
-    private static ModelSettingsDto ToModelDto(ModelSettingsView view)
+    private ModelSettingsDto ToModelDto(ModelSettingsView view)
         => new(
             view.EndpointTemplate,
             view.ApiMode,
@@ -428,5 +437,8 @@ public sealed class ExecutionSettingsController(
             view.SupportsMultimodal,
             view.MultimodalProbeStatus,
             view.MultimodalProbeMessage,
-            view.AuthMode);
+            view.AuthMode,
+            chatGptConnection?.GetContextWindow(view.EndpointTemplate ?? configuration?["VllmAgent:ApiUrl"],
+                view.Model ?? configuration?[view.AuthMode == "ChatGPT" ? "VllmAgent:ChatGPTModel" : "VllmAgent:Model"],
+                view.AuthMode == "ChatGPT"));
 }

@@ -940,7 +940,8 @@ function registerIpcHandlers(manager: BackendManager): void {
 
   ipcMain.handle(IPC_CHANNELS.openLocalWorkspace, async (event, payload: OpenLocalWorkspacePayload) => {
     assertTrustedIpcSender(event);
-    return callControlPlane(manager.getControlPlaneCredentials(), 'POST', '/api/gateway/workspaces', payload);
+    return callControlPlane(manager.getControlPlaneCredentials(), 'POST', '/api/gateway/workspaces', payload,
+      payload.repositoryUrl === undefined ? undefined : 180_000);
   });
 
   ipcMain.handle(IPC_CHANNELS.createBusinessPlugin, async (event, payload: CreateBusinessPluginRequest) => {

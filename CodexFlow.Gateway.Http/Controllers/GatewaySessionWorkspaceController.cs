@@ -161,7 +161,8 @@ public sealed record SnapshotActiveTurnDto(
     string? PartialContent = null,
     string? PartialThinking = null,
     bool ContentTruncated = false,
-    string? OutcomeJobId = null);
+    string? OutcomeJobId = null,
+    bool? OutcomeSummaryOnly = null);
 
 public sealed record SnapshotMessageDto(
     string Id,
@@ -787,7 +788,8 @@ public sealed class GatewaySessionWorkspaceController(
                 channelState?.PartialContent,
                 channelState?.PartialThinking,
                 channelState?.ActiveContentTruncated ?? false,
-                channelState?.OutcomeJobId),
+                channelState?.OutcomeJobId,
+                channelState?.OutcomeSummaryOnly),
             Session: ToSessionDto(session),
             ActiveConversationId: resolvedConvId,
             Messages: messages,

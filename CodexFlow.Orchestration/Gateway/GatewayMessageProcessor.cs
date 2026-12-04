@@ -1342,23 +1342,29 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
             ct,
             requiredGatewayToolOverride: null, toolsEnabled: !message.Meta.SingleTaskOnly);
 
-        // 6. 持久化 AI 回复
-        await _chatService.AddMessage(
-            message.UserId,
-            conversationId!,
-            string.Empty,
-            answer,
-            0,
-            "codex-v2",
-            "",
-            BuildTaskCompletionBoundary(message),
-            null);
+        // Publish the stored summary separately from the worker card and any foreground turn.
+        var boundary = BuildTaskCompletionBoundary(message);
+        var savedId = await _chatService.AddWorkerCompletionAsync(message.UserId, conversationId!, answer, boundary);
+        if (message.Meta.JobId is { Length: > 0 } && !string.IsNullOrWhiteSpace(answer))
+        {
+            await emit(new GatewaySseEvent
+            {
+                Type = GatewaySseEventType.SystemMessage,
+                Payload = new Dictionary<string, object?>
+                {
+                    ["noticeType"] = "worker_completion_summary",
+                    ["messageId"] = (savedId ?? message.MessageId) + "_a",
+                    ["conversationId"] = conversationId,
+                    ["content"] = answer
+                }
+            });
+        }
 
         if (!usedRuntime)
         {
             await _sessionManager.RecordTurnsAsync(
                 message.SessionId,
-                SessionTurnWrite.SystemBoundary(BuildTaskCompletionBoundary(message)),
+                SessionTurnWrite.SystemBoundary(boundary),
                 SessionTurnWrite.Assistant(answer)).ConfigureAwait(false);
         }
 
@@ -1723,6 +1729,15 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
 
         var sb = new System.Text.StringBuilder();
         sb.AppendLine("你是 CodexFlow 的 AI 编程助手。根据用户请求提供帮助。");
+        sb.AppendLine();
+        sb.AppendLine("## 开发模式的缺陷分析与修复");
+        sb.AppendLine("- 用户本轮要求分析或定位问题时，先查证并说明结论。发现有证据、可修复的缺陷后，主动在结尾问：“是否需要我生成一份修复计划？”");
+        if (_openSpecExecutionOptions.UseBackgroundJob)
+        {
+            sb.AppendLine("- 询问时说明：计划经用户批准后会在后台执行，完成后会发送结果通知。");
+        }
+        sb.AppendLine($"- 等用户同意生成后，再调用 `{PlanningToolNames.Primary}` 提交可审批的正式计划。沿用已查明的缺陷、变更范围和验证目标；同意生成计划不等于批准执行。");
+        sb.AppendLine("- 已有该缺陷的计划或后台作业、用户明确拒绝后续建议、或未定位到可修复缺陷时，按当前状态回复，不重复询问。");
         if (policy.PlanModeActive)
         {
             sb.AppendLine();
@@ -5794,6 +5809,11 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
             QueryRuntimeDynamicContextRequest context,
             CancellationToken dynamicCt)
         {
+            if (!context.ToolCallsAllowed)
+            {
+                return null;
+            }
+
             var currentPolicy = ResolveEffectivePolicy(gatewayMessage, runtimeToolSession);
             if (currentPolicy.WorkMode == SessionWorkMode.Daily || currentPolicy.PlanModeActive)
             {

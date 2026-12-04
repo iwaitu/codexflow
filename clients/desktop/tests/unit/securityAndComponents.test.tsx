@@ -604,12 +604,11 @@ describe('Security boundary & MVP interactive cards', () => {
     expect(screen.queryByText('Running')).not.toBeInTheDocument();
   });
 
-  it('validates maxTokensLength, temperature and topP in parseModelSettingsInput', () => {
+  it('validates temperature and topP in parseModelSettingsInput', () => {
     const valid = parseModelSettingsInput({
       apiUrl: ' http://10.0.30.247:8001/v1 ',
       apiMode: 'ChatCompletions',
       model: ' qwen3.8-27b-fp8 ',
-      maxTokensLength: '131072',
       temperature: '0.7',
       topP: '0.9',
       apiKey: '',
@@ -621,7 +620,6 @@ describe('Security boundary & MVP interactive cards', () => {
         apiUrl: 'http://10.0.30.247:8001/v1',
         apiMode: 'ChatCompletions',
         model: 'qwen3.8-27b-fp8',
-        maxTokensLength: 131072,
         temperature: 0.7,
         topP: 0.9,
         apiKey: undefined,
@@ -633,30 +631,6 @@ describe('Security boundary & MVP interactive cards', () => {
         apiUrl: '',
         apiMode: 'ChatCompletions',
         model: '',
-        maxTokensLength: '0',
-        apiKey: '',
-      }),
-    ).toEqual({
-      ok: false,
-      error: '最大上下文长度必须为大于 0 的整数（例如 128000）。',
-    });
-
-    expect(
-      parseModelSettingsInput({
-        apiUrl: '',
-        apiMode: 'ChatCompletions',
-        model: '',
-        maxTokensLength: '128.5',
-        apiKey: '',
-      }).ok,
-    ).toBe(false);
-
-    expect(
-      parseModelSettingsInput({
-        apiUrl: '',
-        apiMode: 'ChatCompletions',
-        model: '',
-        maxTokensLength: '',
         temperature: '2.5',
         apiKey: '',
       }),
@@ -670,7 +644,6 @@ describe('Security boundary & MVP interactive cards', () => {
         apiUrl: '',
         apiMode: 'ChatCompletions',
         model: '',
-        maxTokensLength: '',
         topP: '1.2',
         apiKey: '',
       }),
@@ -680,7 +653,7 @@ describe('Security boundary & MVP interactive cards', () => {
     });
   });
 
-  it('allows setting maxTokensLength via preset or custom value in WelcomeWizardModal and blocks invalid input', async () => {
+  it('saves model setup in WelcomeWizardModal without requiring a context limit', async () => {
     const updateModel = vi.fn().mockResolvedValue({ ok: true, status: 200 });
     const updateExec = vi.fn().mockResolvedValue({ ok: true, status: 200 });
     const onSaved = vi.fn();
@@ -712,18 +685,9 @@ describe('Security boundary & MVP interactive cards', () => {
       />,
     );
 
-    const maxContextInput = screen.getByLabelText('最大上下文长度') as HTMLInputElement;
-    expect(maxContextInput.value).toBe('128000');
-
-    // Invalid input blocks submission before calling IPC
-    fireEvent.change(maxContextInput, { target: { value: '0' } });
-    fireEvent.click(screen.getByText('保存并开始'));
-    expect(screen.getByText('最大上下文长度必须为大于 0 的整数（例如 128000）。')).toBeInTheDocument();
-    expect(updateModel).not.toHaveBeenCalled();
-
-    // Quick preset 64K updates input and submits correctly
-    fireEvent.click(screen.getByText('64K'));
-    expect(maxContextInput.value).toBe('65536');
+    expect(screen.getByText('尚未获取，暂用预设压缩预算')).toBeInTheDocument();
+    expect(screen.queryByLabelText('最大上下文长度')).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/模型名称/), { target: { value: 'qwen-test' } });
 
     await act(async () => {
       fireEvent.click(screen.getByText('保存并开始'));
@@ -732,7 +696,7 @@ describe('Security boundary & MVP interactive cards', () => {
     expect(updateModel).toHaveBeenCalledWith(
       expect.objectContaining({
         apiMode: 'ChatCompletions',
-        maxTokensLength: 65536,
+        model: 'qwen-test',
       }),
     );
     expect(updateExec).toHaveBeenCalledWith({ backend: 'Local', permissionMode: 'Ask' });
@@ -743,7 +707,7 @@ describe('Security boundary & MVP interactive cards', () => {
     expect(screen.getByLabelText('后端地址')).toHaveValue('http://127.0.0.1:32586');
   });
 
-  it('displays and updates maxTokensLength, temperature and topP in SettingsModal model tab', async () => {
+  it('displays the detected context window and saves sampling settings without a context limit', async () => {
     const updateModel = vi.fn().mockResolvedValue({ ok: true, status: 200 });
     const onUpdated = vi.fn();
     installMockBridge({ updateModelSettings: updateModel });
@@ -764,6 +728,7 @@ describe('Security boundary & MVP interactive cards', () => {
           apiMode: 'ChatCompletions',
           model: 'qwen3.8-27b-fp8',
           maxTokensLength: 128000,
+          contextWindowTokens: 1050000,
           temperature: 0.6,
           topP: 0.95,
           apiKeySet: true,
@@ -778,14 +743,13 @@ describe('Security boundary & MVP interactive cards', () => {
 
     fireEvent.click(screen.getByText('模型设置'));
 
-    const maxContextInput = screen.getByLabelText('最大上下文长度') as HTMLInputElement;
     const tempInput = screen.getByLabelText('Temperature') as HTMLInputElement;
     const topPInput = screen.getByLabelText('TopP') as HTMLInputElement;
-    expect(maxContextInput.value).toBe('128000');
+    expect(screen.getByText(/1,050,000 tokens/)).toBeInTheDocument();
+    expect(screen.queryByLabelText('最大上下文长度')).not.toBeInTheDocument();
     expect(tempInput.value).toBe('0.6');
     expect(topPInput.value).toBe('0.95');
 
-    fireEvent.change(maxContextInput, { target: { value: '200000' } });
     fireEvent.change(tempInput, { target: { value: '0.2' } });
     fireEvent.change(topPInput, { target: { value: '0.85' } });
 
@@ -797,7 +761,6 @@ describe('Security boundary & MVP interactive cards', () => {
       apiUrl: 'http://10.0.30.247:8001/v1',
       apiMode: 'ChatCompletions',
       model: 'qwen3.8-27b-fp8',
-      maxTokensLength: 200000,
       temperature: 0.2,
       topP: 0.85,
       apiKey: undefined,

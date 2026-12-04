@@ -1,20 +1,9 @@
 import type { UpdateModelSettingsPayload } from '@shared/ipc';
 
-export const DEFAULT_MAX_CONTEXT_TOKENS = 128000;
-
-export const MAX_CONTEXT_PRESETS: ReadonlyArray<{ value: number; label: string }> = [
-  { value: 32768, label: '32K' },
-  { value: 65536, label: '64K' },
-  { value: 128000, label: '128K' },
-  { value: 200000, label: '200K' },
-  { value: 1050000, label: '1.05M' },
-];
-
 export interface ModelSettingsFormInput {
   apiUrl: string;
   apiMode: string;
   model: string;
-  maxTokensLength: string;
   temperature?: string;
   topP?: string;
   apiKey: string;
@@ -31,17 +20,6 @@ export type ParseModelSettingsResult =
       ok: false;
       error: string;
     };
-
-function parsePositiveInteger(raw: string): number | null {
-  if (!/^\d+$/.test(raw)) {
-    return null;
-  }
-  const value = Number(raw);
-  if (!Number.isSafeInteger(value) || value <= 0) {
-    return null;
-  }
-  return value;
-}
 
 function parseOptionalBoundedFloat(raw: string | undefined, min: number, max: number, label: string): {
   ok: true;
@@ -68,19 +46,6 @@ function parseOptionalBoundedFloat(raw: string | undefined, min: number, max: nu
  * Validates and normalizes model settings fields shared between the onboarding wizard and settings modal.
  */
 export function parseModelSettingsInput(input: ModelSettingsFormInput): ParseModelSettingsResult {
-  const maxTokensRaw = input.maxTokensLength.trim();
-  let maxTokensLength: number | undefined;
-  if (maxTokensRaw) {
-    const parsedMax = parsePositiveInteger(maxTokensRaw);
-    if (parsedMax === null) {
-      return {
-        ok: false,
-        error: '最大上下文长度必须为大于 0 的整数（例如 128000）。',
-      };
-    }
-    maxTokensLength = parsedMax;
-  }
-
   const parsedTemp = parseOptionalBoundedFloat(input.temperature, 0, 2, 'Temperature');
   if (!parsedTemp.ok) {
     return parsedTemp;
@@ -98,7 +63,6 @@ export function parseModelSettingsInput(input: ModelSettingsFormInput): ParseMod
     apiUrl,
     apiMode: input.apiMode,
     model,
-    maxTokensLength,
     temperature: parsedTemp.value,
     topP: parsedTopP.value,
     apiKey,
@@ -109,7 +73,6 @@ export function parseModelSettingsInput(input: ModelSettingsFormInput): ParseMod
     apiUrl ||
       model ||
       apiKey ||
-      maxTokensLength !== undefined ||
       parsedTemp.value !== undefined ||
       parsedTopP.value !== undefined ||
       input.supportsMultimodal !== undefined,

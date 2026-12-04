@@ -235,7 +235,11 @@ public class SafeTreeWriterTests : IDisposable
     [Fact]
     public void UnsupportedOs_ShouldRefuseInsteadOfFallingBackToPathWrites()
     {
-        Assert.True(OperatingSystem.IsWindows() || OperatingSystem.IsLinux(), "no safe publish implementation for this OS: export must be refused");
+        if (OperatingSystem.IsWindows() || OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()) return;
+
+        var result = SafeTreeWriter.Apply(_root, [Add("new.txt", "content")]);
+        Assert.Equal(ExecutionReasonCodes.UnsupportedIsolation, result.ReasonCode);
+        Assert.False(File.Exists(P("new.txt")));
     }
 
     private static bool TryCreateDirectoryLink(string link, string target)

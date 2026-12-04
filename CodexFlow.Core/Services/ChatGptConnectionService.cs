@@ -2,12 +2,15 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
 // If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using System.Collections.Concurrent;
+using System.Globalization;
 using System.IdentityModel.Tokens.Jwt;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using CodexFlow.Core.Configuration;
 using Microsoft.Extensions.Configuration;
 using Microsoft.IdentityModel.Tokens;
@@ -19,7 +22,7 @@ public sealed record ChatGptAccountView(string Id, string Label, bool Connected,
 public sealed record ChatGptConnectionView(string? ActiveAccountId, bool SigningIn, string? Error,
     IReadOnlyList<ChatGptAccountView> Accounts);
 public sealed record ChatGptLoginView(string AuthorizationUrl);
-public sealed record ModelChoice(string Id, string Label);
+public sealed record ModelChoice(string Id, string Label, int? ContextWindowTokens = null);
 
 /// <summary>Local public OAuth client. Tokens never leave the backend or enter model settings.</summary>
 public sealed class ChatGptConnectionService : IDisposable
@@ -28,11 +31,18 @@ public sealed class ChatGptConnectionService : IDisposable
     private const string Issuer = "https://auth.openai.com";
     private const string DirectScope = "chatgpt.tokens.use.direct";
     private static readonly string[] CredentialKeys = ["access_token", "refresh_token", "id_token", "scopes", "expires_at"];
+    private static readonly string[] ContextWindowFields = ["context_window_tokens", "context_window", "max_model_len",
+        "context_length", "max_context_length", "max_context_tokens"];
+    private static readonly Regex OpenAiModelId = new(@"^gpt-[a-z0-9][a-z0-9.-]{0,95}$|^o[1-9][a-z0-9-]{0,95}$",
+        RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+    private static readonly Regex OpenAiContextLine = new(@"^- ([0-9][0-9,]*) context window\s*$",
+        RegexOptions.Multiline | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
     private readonly string _path;
     private readonly IModelSettingsService _settings;
     private readonly IConfiguration _configuration;
     private readonly HttpClient _http;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly ConcurrentDictionary<(Uri Catalog, bool ChatGpt, string Model), int> _detectedWindows = new();
     private CancellationTokenSource? _login;
     private Task? _loginTask;
     private string? _error;
@@ -163,6 +173,7 @@ public sealed class ChatGptConnectionService : IDisposable
                 {
                     var models = await FetchModelsAsync(tokens["access_token"]!.ToString(), true, pending.Token).ConfigureAwait(false);
                     var model = PreferredModel(models);
+                    await DetectModelWindowAsync(null, null, model, true, fetchCatalog: false, pending.Token).ConfigureAwait(false);
                     _settings.Update(new ModelSettingsUpdate(AuthMode: "ChatGPT", Model: model, SupportsMultimodal: true));
                     ReloadConfiguration();
                 }
@@ -256,6 +267,7 @@ public sealed class ChatGptConnectionService : IDisposable
                 throw new InvalidOperationException("请先为该账号登录并授权 ChatGPT 订阅额度。");
             var models = await FetchModelsAsync(token, true, ct).ConfigureAwait(false);
             var model = PreferredModel(models);
+            await DetectModelWindowAsync(null, null, model, true, fetchCatalog: false, ct).ConfigureAwait(false);
             Write(r => { r["active"] = id; return true; });
             _settings.Update(new ModelSettingsUpdate(AuthMode: "ChatGPT", Model: model, SupportsMultimodal: true));
             ReloadConfiguration();
@@ -303,9 +315,20 @@ public sealed class ChatGptConnectionService : IDisposable
 
     public async Task<IReadOnlyList<ModelChoice>> ListModelsAsync(CancellationToken ct)
     {
-        if (_settings.Read().AuthMode == "ChatGPT")
-            return await ListChatGptModelsAsync(ct).ConfigureAwait(false);
-        return await FetchModelsAsync(_configuration["VllmAgent:ApiKey"] ?? "", false, ct).ConfigureAwait(false);
+        var section = _configuration.GetSection(ModelSettingsService.SectionName);
+        var chatGpt = section["AuthMode"] == "ChatGPT";
+        var endpoint = section["ApiUrl"];
+        var model = section[chatGpt ? "ChatGPTModel" : "Model"];
+        var models = chatGpt
+            ? await ListChatGptModelsAsync(ct).ConfigureAwait(false)
+            : await FetchModelsAsync(section["ApiKey"] ?? "", false, ct, endpoint).ConfigureAwait(false);
+        if (model is not null)
+        {
+            await DetectModelWindowAsync(endpoint, null, model, chatGpt, fetchCatalog: false, ct).ConfigureAwait(false);
+        }
+        return models.Select(choice => choice.ContextWindowTokens is null
+            ? choice with { ContextWindowTokens = GetContextWindow(endpoint, choice.Id, chatGpt) }
+            : choice).ToArray();
     }
 
     public async Task<IReadOnlyList<ModelChoice>> ListChatGptModelsAsync(CancellationToken ct)
@@ -318,19 +341,88 @@ public sealed class ChatGptConnectionService : IDisposable
             ?? (models.Count > 0 ? models[0].Id : throw new InvalidOperationException("该账号没有可用模型。"));
     }
 
-    private async Task<IReadOnlyList<ModelChoice>> FetchModelsAsync(string token, bool chatGpt, CancellationToken ct)
+    private async Task<IReadOnlyList<ModelChoice>> FetchModelsAsync(string token, bool chatGpt, CancellationToken ct,
+        string? endpoint = null)
     {
-        var uri = chatGpt ? new Uri(Resource + "/models") : CodexFlowModelsUri(_configuration["VllmAgent:ApiUrl"]);
+        var uri = CatalogUri(endpoint, chatGpt) ?? throw new InvalidOperationException("请先配置模型服务。");
         using var request = new HttpRequestMessage(HttpMethod.Get, uri);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
-        var body = JObject.Parse(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+        JObject body;
+        try { body = JObject.Parse(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false)); }
+        catch (Newtonsoft.Json.JsonException) { throw new InvalidOperationException("模型服务没有返回有效的模型列表。"); }
         var entries = (body[chatGpt ? "models" : "data"] as JArray) ?? [];
-        return entries.OfType<JObject>().Where(m => !chatGpt || m.Value<string>("visibility") == "list")
+        var models = entries.OfType<JObject>().Where(m => !chatGpt || m.Value<string>("visibility") == "list")
             .Select(m => new ModelChoice(m.Value<string>(chatGpt ? "slug" : "id") ?? "",
-                m.Value<string>("display_name") ?? m.Value<string>(chatGpt ? "slug" : "id") ?? ""))
+                m.Value<string>("display_name") ?? m.Value<string>(chatGpt ? "slug" : "id") ?? "", ParseContextWindow(m)))
             .Where(m => m.Id.Length > 0).ToArray();
+        foreach (var model in models)
+            if (model.ContextWindowTokens is int window) _detectedWindows[(uri, chatGpt, model.Id)] = window;
+        return models;
+    }
+
+    public int? GetContextWindow(string? endpoint, string? model, bool chatGpt)
+        => model is not null && CatalogUri(endpoint, chatGpt) is { } uri &&
+            _detectedWindows.TryGetValue((uri, chatGpt, model), out var window) ? window : null;
+
+    public int? GetActiveContextWindow()
+    {
+        var section = _configuration.GetSection(ModelSettingsService.SectionName);
+        var chatGpt = string.Equals(section["AuthMode"], "ChatGPT", StringComparison.OrdinalIgnoreCase);
+        return GetContextWindow(section["ApiUrl"], section[chatGpt ? "ChatGPTModel" : "Model"], chatGpt);
+    }
+
+    public async Task DetectModelWindowAsync(string? endpoint, string? apiKey, string model, bool chatGpt,
+        bool fetchCatalog, CancellationToken ct)
+    {
+        if (CatalogUri(endpoint, chatGpt) is not { } uri) return;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        deadline.CancelAfter(TimeSpan.FromSeconds(3));
+        if (fetchCatalog && !chatGpt)
+        {
+            try { await FetchModelsAsync(apiKey ?? "", false, deadline.Token, endpoint).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException ||
+                ex is OperationCanceledException && !ct.IsCancellationRequested) { }
+        }
+        if (GetContextWindow(endpoint, model, chatGpt) is not null ||
+            (!chatGpt && uri.GetLeftPart(UriPartial.Authority) != "https://api.openai.com") || !OpenAiModelId.IsMatch(model)) return;
+
+        // OpenAI's public model objects do not guarantee a context-window field. Fetch only the selected model's official spec.
+        try
+        {
+            var doc = new Uri($"https://developers.openai.com/api/docs/models/{Uri.EscapeDataString(model)}.md");
+            var markdown = await _http.GetStringAsync(doc, deadline.Token).ConfigureAwait(false);
+            var match = OpenAiContextLine.Match(markdown);
+            if (match.Success && int.TryParse(match.Groups[1].Value, NumberStyles.AllowThousands,
+                CultureInfo.InvariantCulture, out var window) && window > 0)
+                _detectedWindows.TryAdd((uri, chatGpt, model), window);
+        }
+        catch (Exception ex) when (ex is HttpRequestException || ex is OperationCanceledException && !ct.IsCancellationRequested) { }
+    }
+
+    private static int? ParseContextWindow(JObject model)
+    {
+        foreach (var key in ContextWindowFields)
+        {
+            var value = model[key];
+            if (value?.Type is JTokenType.Integer or JTokenType.String &&
+                int.TryParse(value.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var window) && window > 0)
+                return window;
+        }
+        return null;
+    }
+
+    private static Uri? CatalogUri(string? endpoint, bool chatGpt)
+    {
+        if (chatGpt) return new Uri(Resource + "/models");
+        if (string.IsNullOrWhiteSpace(endpoint)) return null;
+        try
+        {
+            var uri = CodexFlowModelsUri(endpoint);
+            return uri.Scheme is "http" or "https" ? uri : null;
+        }
+        catch (UriFormatException) { return null; }
     }
 
     private static Uri CodexFlowModelsUri(string? template)

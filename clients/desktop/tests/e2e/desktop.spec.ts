@@ -15,6 +15,43 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
+test('the clone URL field leaves room for text above and below its baseline', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'codexflow-clone-dialog-'));
+  const app = await electron.launch({
+    args: [resolve(currentDir, '../../out/main/index.js'), `--user-data-dir=${join(root, 'profile')}`],
+    env: { ...process.env, CODEXFLOW_BACKEND_BIN: resolve(currentDir, 'mock-backend.mjs'),
+      CODEXFLOW_DATA_DIR: join(root, 'host-data') },
+  });
+  try {
+    const page = await app.firstWindow();
+    await page.getByRole('button', { name: '克隆 Git 仓库', exact: true }).click();
+    const input = page.getByRole('dialog').getByRole('textbox', { name: '仓库 HTTPS 地址' });
+    await expect(input).toBeFocused();
+    await expect(input).toHaveCSS('font-size', '16px');
+    await expect(input).toHaveCSS('line-height', '28px');
+
+    const checkTextSpace = async () => {
+      const bounds = (await input.boundingBox())!;
+      const frame = (await input.locator('..').boundingBox())!;
+      const topSpace = bounds.y - frame.y;
+      const bottomSpace = frame.y + frame.height - bounds.y - bounds.height;
+      expect(bounds.height).toBeGreaterThanOrEqual(28);
+      expect(topSpace).toBeGreaterThanOrEqual(8);
+      expect(bottomSpace).toBeGreaterThanOrEqual(8);
+      expect(Math.abs(topSpace - bottomSpace)).toBeLessThanOrEqual(1);
+    };
+
+    await checkTextSpace();
+    const url = 'https://github.com/iwaitu/cleanapp-bug.git';
+    await input.fill(url);
+    await expect(input).toHaveValue(url);
+    await checkTextSpace();
+  } finally {
+    await app.close();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+});
+
 test('consecutive tool calls keep the visible reply anchored', async () => {
   const root = mkdtempSync(join(tmpdir(), 'codexflow-tool-dock-'));
   const app = await electron.launch({

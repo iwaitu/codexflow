@@ -120,6 +120,7 @@ export interface UpdateExecutionSettingsPayload {
 
 export interface ModelSettingsResult {
   authMode?: 'ApiKey' | 'ChatGPT';
+  contextWindowTokens?: number | string | null;
   apiUrl: string | null;
   apiMode: string | null;
   model: string | null;
@@ -153,7 +154,7 @@ export interface ChatGptConnectionState {
   error: string | null;
   accounts: Array<{ id: string; label: string; connected: boolean; planEnabled: boolean }>;
 }
-export interface ModelChoice { id: string; label: string }
+export type ModelChoice = components['schemas']['ModelChoice'];
 export type ChatGptAction = 'status' | 'login' | 'cancel' | 'logout' | 'select';
 
 export interface PermissionRuleListResult {
@@ -169,6 +170,7 @@ export interface DeletePermissionRuleResult {
 export interface OpenLocalWorkspacePayload {
   path: string;
   name?: string;
+  repositoryUrl?: string;
 }
 
 export interface OpenLocalWorkspaceResult {

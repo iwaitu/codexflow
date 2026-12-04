@@ -105,4 +105,5 @@ public sealed record GatewayChannelSnapshotState(
     IReadOnlyList<GatewayChannelToolOutputSnapshot>? ActiveToolOutputs = null,
     bool ToolOutputsTruncated = false,
     bool HasTurnTelemetry = false,
-    string? OutcomeJobId = null);
+    string? OutcomeJobId = null,
+    bool OutcomeSummaryOnly = false);

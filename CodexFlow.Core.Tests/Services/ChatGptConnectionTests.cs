@@ -53,7 +53,11 @@ public sealed class ChatGptConnectionTests : IDisposable
         Assert.Equal("saved-api-key", fixture.Settings.ReadProbeCredentials().ApiKey);
         Assert.Equal("api-model", fixture.Settings.ReadProbeCredentials().Model);
         Assert.DoesNotContain("access-secret", System.Text.Json.JsonSerializer.Serialize(status), StringComparison.Ordinal);
-        Assert.Equal("Visible model", Assert.Single(await fixture.Service.ListModelsAsync(default)).Label);
+        var model = Assert.Single(await fixture.Service.ListModelsAsync(default));
+        Assert.Equal("Visible model", model.Label);
+        Assert.Equal(1_050_000, model.ContextWindowTokens);
+        Assert.Equal(1_050_000, fixture.Service.GetContextWindow(null, model.Id, chatGpt: true));
+        Assert.Null(fixture.Service.GetContextWindow("https://api.example.test/v1", model.Id, chatGpt: false));
         if (!OperatingSystem.IsWindows())
             Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(fixture.Path));
 
@@ -81,6 +85,30 @@ public sealed class ChatGptConnectionTests : IDisposable
         Assert.Equal("ApiKey", fixture.Settings.Read().AuthMode);
         await Assert.ThrowsAsync<InvalidOperationException>(() => fixture.Service.GetAccessTokenAsync(default));
         Assert.False(fixture.Service.Status().Accounts.Any(a => a.PlanEnabled));
+    }
+
+    [Fact]
+    public async Task PlanTransport_RequiresOnlyTheSelectedNamespacedTool()
+    {
+        using var fixture = Create();
+        Seed(fixture);
+        using var capture = new DelegateHandler(async (request, ct) =>
+        {
+            var body = JObject.Parse(await request.Content!.ReadAsStringAsync(ct));
+            Assert.Equal("required", body.Value<string>("tool_choice"));
+            Assert.False(body.Value<bool>("parallel_tool_calls"));
+            var toolNamespace = Assert.Single(Assert.IsType<JArray>(body["tools"]));
+            Assert.Equal("codexflow", toolNamespace.Value<string>("name"));
+            var selected = Assert.Single(Assert.IsType<JArray>(toolNamespace["tools"]));
+            Assert.Equal("git_clone", selected.Value<string>("name"));
+            return Sse("response.completed", new JObject { ["id"] = "resp_ok", ["status"] = "completed" });
+        });
+        using var client = new HttpClient(new ChatGptPlanHttpHandler(fixture.Service, capture));
+        using var payload = new StringContent("""
+            {"tools":[{"type":"function","name":"read"},{"type":"function","name":"git_clone"}],"tool_choice":{"type":"function","name":"git_clone"}}
+            """, Encoding.UTF8, "application/json");
+        using var response = await client.PostAsync(ChatGptConnectionService.Resource + "/responses", payload);
+        Assert.True(response.IsSuccessStatusCode);
     }
 
     [Fact]
@@ -275,6 +303,15 @@ public sealed class ChatGptConnectionTests : IDisposable
             else if (path.EndsWith("/models", StringComparison.Ordinal)) body = new JObject { ["models"] = new JArray(
                 new JObject { ["slug"] = "hidden", ["visibility"] = "hide" },
                 new JObject { ["slug"] = "gpt-visible", ["display_name"] = "Visible model", ["visibility"] = "list" }) };
+            else if (path.EndsWith("/gpt-visible.md", StringComparison.Ordinal))
+            {
+                Assert.Equal("developers.openai.com", request.RequestUri.Host);
+                Assert.Null(request.Headers.Authorization);
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("# Visible model\n\n- 1,050,000 context window\n- 128,000 max output tokens\n")
+                };
+            }
             else if (path.EndsWith("openid-configuration", StringComparison.Ordinal)) body = new JObject { ["revocation_endpoint"] = "https://auth.openai.com/revoke" };
             else if (path.EndsWith("/revoke", StringComparison.Ordinal)) { Revoked = true; body = new JObject(); }
             else throw new InvalidOperationException(path);

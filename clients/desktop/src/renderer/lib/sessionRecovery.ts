@@ -249,18 +249,18 @@ export function buildRecoveredSessionState(snapshot: SessionSnapshot): {
 
   const activeTurn = snapshot.activeTurn;
   const outcomeId = activeTurn?.outcomeJobId;
-  const linkedOutcome = outcomeId && (messages.some((message) => message.jobIds?.includes(outcomeId)) ||
-    (activeTurn.conversationId && snapshot.activeConversationId && activeTurn.conversationId !== snapshot.activeConversationId));
-  const isTurnRunning = Boolean(activeTurn?.isRunning && !linkedOutcome);
+  const backgroundOutcome = activeTurn?.outcomeSummaryOnly || (outcomeId && (messages.some((message) => message.jobIds?.includes(outcomeId)) ||
+    (activeTurn.conversationId && snapshot.activeConversationId && activeTurn.conversationId !== snapshot.activeConversationId)));
+  const isTurnRunning = Boolean(activeTurn?.isRunning && !backgroundOutcome);
   return {
     asOfEventId: Number(snapshot.asOfEventId ?? 0),
     channelEpoch: snapshot.channelEpoch ?? null,
     activeConversationId: snapshot.activeConversationId ?? null,
     isTurnRunning,
     activeMessageId: snapshot.activeTurn?.messageId ?? null,
-    streamingContent: linkedOutcome ? '' : activeTurn?.partialContent ?? '',
-    streamingThinking: linkedOutcome ? '' : activeTurn?.partialThinking ?? '',
-    streamingTruncated: Boolean(snapshot.activeTurn?.contentTruncated),
+    streamingContent: backgroundOutcome ? '' : activeTurn?.partialContent ?? '',
+    streamingThinking: backgroundOutcome ? '' : activeTurn?.partialThinking ?? '',
+    streamingTruncated: Boolean(!backgroundOutcome && activeTurn?.contentTruncated),
     messagesTruncated: messages.some((m) => m.truncated),
     messages,
     pendingApprovals: (snapshot.pendingApprovals ?? []).map(normalizeApprovalFromRest),

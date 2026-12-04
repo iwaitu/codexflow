@@ -20,6 +20,37 @@ namespace CodexFlow.Core.Tests.Runtime;
 public sealed class QreV2BackedQueryRuntimeEngineTests
 {
     [Fact]
+    public async Task GatewayReservesItsFinalStepToSummarizeExistingToolResults()
+    {
+        var reads = 0;
+        var tool = AIFunctionFactory.Create(() =>
+        {
+            reads++;
+            return "read-only evidence";
+        }, "read", "Read the test evidence.");
+        var call = new ChatResponseUpdate(ChatRole.Assistant,
+            [new FunctionCallContent("read-1", tool.Name, new Dictionary<string, object?>())]);
+        var llm = new ScriptedLlmExecutor(call, TextStep("Summary of the observed result."));
+
+        var result = await CreateEngine(llm).ExecuteAsync(CreateRequest() with
+        {
+            EntryPoint = QueryLoopEntryPoint.GatewayMessageProcessor,
+            MaxRounds = 2,
+            AvailableTools = [tool]
+        }, new RecordingEventSink());
+
+        Assert.True(result.TerminationReason == QueryTerminationReason.Normal,
+            $"{result.TerminationReason}: {result.TerminalDetailCode} {result.TerminalDetailMessage}");
+        Assert.Equal("Summary of the observed result.", result.FinalText);
+        Assert.Equal(2, llm.Requests.Count);
+        var finalRequest = llm.Requests[1];
+        Assert.Empty(finalRequest.Options?.Tools ?? []);
+        Assert.Contains(finalRequest.Messages, message => message.Text?.Contains("本轮只剩最后一步", StringComparison.Ordinal) == true);
+        Assert.Contains("read-only evidence", JsonSerializer.Serialize(finalRequest.Messages));
+        Assert.Equal(1, reads);
+    }
+
+    [Fact]
     public async Task IsolatedCommand_ReturnsExecutionEvidenceThroughRuntime()
     {
         var backend = new CodexFlow.Core.Tests.Execution.FakeIsolationService();

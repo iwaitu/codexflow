@@ -261,6 +261,8 @@ describe('SSE parser and recovery scenarios', () => {
     const activeTurn = { ...snapshot.activeTurn!, isRunning: true, partialContent: '协调员进度', outcomeJobId: id };
     const recovered = buildRecoveredSessionState({ ...snapshot, messages, activeTurn, activeToolOutputs: [output] });
     expect(recovered).toMatchObject({ isTurnRunning: false, streamingContent: '', toolCalls: [], messages: [{ jobIds: [id] }] });
+    const unlinked = buildRecoveredSessionState({ ...snapshot, activeTurn: { ...activeTurn, outcomeSummaryOnly: true } });
+    expect(unlinked).toMatchObject({ isTurnRunning: false, streamingContent: '', toolCalls: [] });
     const nextOutput = { ...output, commandTaskId: 'jobs:ffffffffffffffffffffffffffffffff' };
     const userTurn = buildRecoveredSessionState({ ...snapshot, messages, activeTurn: { ...snapshot.activeTurn!, isRunning: true },
       activeToolResults: [], activeToolOutputs: [output, nextOutput, nextOutput] });

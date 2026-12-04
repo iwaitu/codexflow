@@ -13,15 +13,18 @@ public sealed class ContextCompressionTriggerOptions
     public const string SectionName = "ContextCompression";
 
     private int _modelMaxContextTokens = 200000;
+    private Func<int?>? _detectedModelWindow;
 
     /// <summary>
-    /// Resolved from <c>VllmAgent:MaxTokensLength</c> at startup and refreshed on configuration/settings updates.
+    /// Uses the active model's detected context window, falling back to the configured budget until detection succeeds.
     /// </summary>
     public int ModelMaxContextTokens
     {
-        get => Volatile.Read(ref _modelMaxContextTokens);
+        get => _detectedModelWindow?.Invoke() ?? Volatile.Read(ref _modelMaxContextTokens);
         set => Volatile.Write(ref _modelMaxContextTokens, value);
     }
+
+    public void UseDetectedModelWindow(Func<int?> resolver) => _detectedModelWindow = resolver;
 
     /// <summary>
     /// Auto-compress when the estimated conversation-context tokens reach this ratio

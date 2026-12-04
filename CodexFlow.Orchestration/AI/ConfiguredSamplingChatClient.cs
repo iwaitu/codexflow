@@ -31,7 +31,11 @@ public sealed class ConfiguredSamplingChatClient : IChatClient
     // True once the model has refused sampling parameters (or configuration says to omit them): temperature/top_p are then never sent.
     private volatile bool _omitSampling;
     // The model's window in tokens: configured, or learned from the provider's refusal. Null until known, and then only refusals are handled.
-    private int? _contextWindow;
+    private readonly int? _contextWindow;
+    private int? _learnedContextWindow;
+    private readonly Func<int?>? _detectContextWindow;
+
+    private int? ResolveContextWindow() => _learnedContextWindow ?? _detectContextWindow?.Invoke() ?? _contextWindow;
 
     /// <summary>
     /// Initializes a chat client wrapper that applies configured sampling parameters to every request.
@@ -50,10 +54,12 @@ public sealed class ConfiguredSamplingChatClient : IChatClient
         float? topP,
         ILogger<ConfiguredSamplingChatClient> logger,
         bool? omitSampling = null,
-        int? contextWindowTokens = null)
+        int? contextWindowTokens = null,
+        Func<int?>? detectContextWindow = null)
     {
         _inner = inner;
         _contextWindow = contextWindowTokens is > 0 ? contextWindowTokens : null;
+        _detectContextWindow = detectContextWindow;
         _temperature = temperature;
         _topP = topP;
         _logger = logger;
@@ -284,7 +290,7 @@ public sealed class ConfiguredSamplingChatClient : IChatClient
     /// </summary>
     private List<ChatMessage> FitToWindow(List<ChatMessage> messages, ChatOptions? options)
     {
-        if (_contextWindow is not { } window || PromptBudget.Estimate(messages, options) <= (int)(window * 0.85))
+        if (ResolveContextWindow() is not { } window || PromptBudget.Estimate(messages, options) <= (int)(window * 0.85))
         {
             return messages;
         }
@@ -312,12 +318,12 @@ public sealed class ConfiguredSamplingChatClient : IChatClient
 
         if (named is { } limit)
         {
-            _contextWindow = limit;
+            _learnedContextWindow = limit;
         }
 
         // The provider counted more than we did, so the target comes from the smaller of its window and our own count of this request.
         var estimate = PromptBudget.Estimate(messages, options);
-        var target = (int)(Math.Min(_contextWindow ?? estimate, estimate) * 0.6);
+        var target = (int)(Math.Min(ResolveContextWindow() ?? estimate, estimate) * 0.6);
         var compacted = PromptBudget.Compact(messages, target, options);
         if (compacted is not null)
         {

@@ -57,12 +57,12 @@ internal sealed record SafeWriteResult(bool Success, string ReasonCode, string M
 /// <summary>
 /// Publishes a verified change set into a real worktree without trusting path strings at the moment of the write.
 /// <list type="bullet">
-/// <item><description>Linux: every directory is opened relative to the previous one with O_NOFOLLOW|O_DIRECTORY (a swapped-in
+/// <item><description>Linux and macOS: every directory is opened relative to the previous one with O_NOFOLLOW|O_DIRECTORY (a swapped-in
 /// symlink fails instead of redirecting the write); the identity of every cached directory fd is re-verified (through
-/// /proc/self/fd) before each operation and again before the batch is declared successful, so a directory the host renamed
+/// /proc/self/fd or F_GETPATH) before each operation and again before the batch is declared successful, so a directory the host renamed
 /// away mid-batch fails the batch instead of silently receiving later writes; files are replaced with
-/// renameat2(RENAME_EXCHANGE) and the displaced file is re-hashed, so a concurrent writer that touched the target after our
-/// check is detected and its file is put back (RENAME_NOREPLACE for adds). Applied changes are undone if a later change of
+/// an atomic exchange and the displaced file is re-hashed, so a concurrent writer that touched the target after our
+/// check is detected and its file is put back (an exclusive rename for adds). Applied changes are undone if a later change of
 /// the batch fails for ANY reason, and the backup temp files are always removed, except one that holds host data a rollback
 /// could not put back (it is kept and reported, never deleted).</description></item>
 /// <item><description>Windows: the whole directory chain is pinned with open handles that deny delete/rename (so a directory
@@ -75,7 +75,7 @@ internal sealed record SafeWriteResult(bool Success, string ReasonCode, string M
 /// </list>
 /// Operation shape is validated up front with distinct reasons (missing expected hash, missing bytes, unsafe path) before the
 /// file system is touched. Residual limits (documented, not hidden): other processes may still write to an inode they already
-/// held open; replacing a file creates a new inode on Linux (owner/ACL/xattrs/hard links of the original are not carried over,
+/// held open; replacing a file creates a new inode on Linux and macOS (owner/ACL/xattrs/hard links of the original are not carried over,
 /// the mode is); the host filesystem above the worktree root is trusted.
 /// </summary>
 internal static class SafeTreeWriter
@@ -85,7 +85,7 @@ internal static class SafeTreeWriter
     /// <summary>Test seam invoked at the TOCTOU windows (stage names like "verified:path", "writing:path", "deleting:path").</summary>
     internal static Action<string>? TestHook { get; set; }
 
-    /// <summary>Test seam for the Linux native calls: return true to make the named call fail (e.g. "renameat2:2").</summary>
+    /// <summary>Test seam for atomic POSIX renames (e.g. "renameat2:2" forces an exchange failure).</summary>
     internal static Func<string, bool>? FaultInjector { get; set; }
 
     internal static void Hook(string stage) => TestHook?.Invoke(stage);
@@ -107,7 +107,7 @@ internal static class SafeTreeWriter
             return WindowsSafeFs.Apply(root, normalized);
         }
 
-        if (OperatingSystem.IsLinux())
+        if (OperatingSystem.IsLinux() || OperatingSystem.IsMacOS())
         {
             return PosixSafeFs.Apply(root, normalized);
         }
@@ -179,19 +179,52 @@ internal static class SafeTreeWriter
             : SafeWriteResult.Fail(ExecutionReasonCodes.ExportFailed, $"{ex.GetType().Name}: {ex.Message}", string.Empty);
 }
 
-// ───────────────────────────── Linux ─────────────────────────────
+// ─────────────────────────── Linux and macOS ───────────────────────────
 
 #pragma warning disable SYSLIB1054 // LibraryImport needs AllowUnsafeBlocks, which this project does not enable.
 #pragma warning disable CA5392 // libc is resolved by the loader; there is no app-local copy to point DefaultDllImportSearchPaths at.
 internal static class PosixNative
 {
     private const int EIO = 5;
+    internal const uint RenameNoReplace = 1;
+    internal const uint RenameExchange = 2;
+    private const uint DarwinRenameExcl = 4;
+    private const int DarwinGetPath = 50;
+    private const int DarwinMaxPath = 1024;
 
     [DllImport("libc", EntryPoint = "open", SetLastError = true, CharSet = CharSet.Ansi, BestFitMapping = false, ThrowOnUnmappableChar = true)]
     internal static extern int Open([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags, int mode);
 
     [DllImport("libc", EntryPoint = "openat", SetLastError = true, CharSet = CharSet.Ansi, BestFitMapping = false, ThrowOnUnmappableChar = true)]
-    internal static extern int OpenAt(int dirfd, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags, int mode);
+    private static extern int NativeOpenAt(int dirfd, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags, int mode);
+
+    // On Darwin arm64, variadic arguments start on the stack even if integer registers are available.
+    // Fixed-signature P/Invoke places mode on the stack as the ninth integer argument.
+    [DllImport("libc", EntryPoint = "openat", SetLastError = true, CharSet = CharSet.Ansi, BestFitMapping = false, ThrowOnUnmappableChar = true)]
+    private static extern int DarwinArm64OpenAt(int dirfd, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags,
+        nint pad3, nint pad4, nint pad5, nint pad6, nint pad7, int mode);
+
+    internal static int OpenAt(int dirfd, string path, int flags, int mode)
+        => OperatingSystem.IsMacOS() && RuntimeInformation.ProcessArchitecture == Architecture.Arm64 && mode != 0
+            ? DarwinArm64OpenAt(dirfd, path, flags, 0, 0, 0, 0, 0, mode)
+            : NativeOpenAt(dirfd, path, flags, mode);
+
+    [DllImport("libc", EntryPoint = "fcntl", SetLastError = true)]
+    private static extern int DarwinFcntl(int fd, int command, [Out] byte[] buffer);
+
+    [DllImport("libc", EntryPoint = "fcntl", SetLastError = true)]
+    private static extern int DarwinArm64Fcntl(int fd, int command,
+        nint pad2, nint pad3, nint pad4, nint pad5, nint pad6, nint pad7, [Out] byte[] buffer);
+
+    internal static string? DarwinFdPath(int fd)
+    {
+        var buffer = new byte[DarwinMaxPath];
+        var result = RuntimeInformation.ProcessArchitecture == Architecture.Arm64
+            ? DarwinArm64Fcntl(fd, DarwinGetPath, 0, 0, 0, 0, 0, 0, buffer)
+            : DarwinFcntl(fd, DarwinGetPath, buffer);
+        var length = Array.IndexOf(buffer, (byte)0);
+        return result == 0 && length > 0 ? System.Text.Encoding.UTF8.GetString(buffer, 0, length) : null;
+    }
 
     [DllImport("libc", EntryPoint = "mkdirat", SetLastError = true, CharSet = CharSet.Ansi, BestFitMapping = false, ThrowOnUnmappableChar = true)]
     internal static extern int MkdirAt(int dirfd, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, int mode);
@@ -202,11 +235,15 @@ internal static class PosixNative
     [DllImport("libc", EntryPoint = "renameat2", SetLastError = true, CharSet = CharSet.Ansi, BestFitMapping = false, ThrowOnUnmappableChar = true)]
     private static extern int NativeRenameAt2(int olddirfd, [MarshalAs(UnmanagedType.LPUTF8Str)] string oldpath, int newdirfd, [MarshalAs(UnmanagedType.LPUTF8Str)] string newpath, uint flags);
 
+    [DllImport("libc", EntryPoint = "renameatx_np", SetLastError = true, CharSet = CharSet.Ansi, BestFitMapping = false, ThrowOnUnmappableChar = true)]
+    private static extern int DarwinRenameAt(int olddirfd, [MarshalAs(UnmanagedType.LPUTF8Str)] string oldpath,
+        int newdirfd, [MarshalAs(UnmanagedType.LPUTF8Str)] string newpath, uint flags);
+
     [DllImport("libc", EntryPoint = "close", SetLastError = true, CharSet = CharSet.Ansi, BestFitMapping = false, ThrowOnUnmappableChar = true)]
     internal static extern int Close(int fd);
 
     /// <summary>renameat2 with a fault-injection seam ("renameat2:&lt;flags&gt;") so failure paths of the rollback can be tested.</summary>
-    internal static int RenameAt2(int olddirfd, string oldpath, int newdirfd, string newpath, uint flags)
+    internal static int RenameAt(int olddirfd, string oldpath, int newdirfd, string newpath, uint flags)
     {
         if (SafeTreeWriter.ShouldFail("renameat2:" + flags))
         {
@@ -214,29 +251,28 @@ internal static class PosixNative
             return -1;
         }
 
-        return NativeRenameAt2(olddirfd, oldpath, newdirfd, newpath, flags);
+        return OperatingSystem.IsMacOS()
+            ? DarwinRenameAt(olddirfd, oldpath, newdirfd, newpath, flags == RenameNoReplace ? DarwinRenameExcl : RenameExchange)
+            : NativeRenameAt2(olddirfd, oldpath, newdirfd, newpath, flags);
     }
 }
 
-[System.Runtime.Versioning.SupportedOSPlatform("linux")]
+[System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
 internal static class PosixSafeFs
 {
     private const int ORdonly = 0;
     private const int OWronly = 1;
-    private const int OCreat = 0x40;
-    private const int OExcl = 0x80;
-    private const int OCloexec = 0x80000;
-    private const int AtRemoveDir = 0x200;
-    private const uint RenameNoReplace = 1;
-    private const uint RenameExchange = 2;
     private const int ENOENT = 2;
     private const int EEXIST = 17;
     private const int ENOTDIR = 20;
-    private const int ELOOP = 40;
-
-    private static int ODirectory => RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? 0x4000 : 0x10000;
-
-    private static int ONoFollow => RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? 0x8000 : 0x20000;
+    private static int ELoop => OperatingSystem.IsMacOS() ? 62 : 40;
+    private static int OCreat => OperatingSystem.IsMacOS() ? 0x200 : 0x40;
+    private static int OExcl => OperatingSystem.IsMacOS() ? 0x800 : 0x80;
+    private static int OCloexec => OperatingSystem.IsMacOS() ? 0x01000000 : 0x80000;
+    private static int ONonblock => OperatingSystem.IsMacOS() ? 0x4 : 0x800;
+    private static int AtRemoveDir => OperatingSystem.IsMacOS() ? 0x80 : 0x200;
+    private static int ODirectory => OperatingSystem.IsMacOS() ? 0x00100000 : RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? 0x4000 : 0x10000;
+    private static int ONoFollow => OperatingSystem.IsMacOS() ? 0x100 : RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? 0x8000 : 0x20000;
 
     /// <summary>State of one batch: directory fds, undo actions and the temp files that must disappear again.</summary>
     private sealed class Batch(int rootFd, string rootPath)
@@ -272,7 +308,7 @@ internal static class PosixSafeFs
         if (rootPath is null)
         {
             _ = PosixNative.Close(rootFd);
-            return SafeWriteResult.Fail(ExecutionReasonCodes.UnsupportedIsolation, "/proc/self/fd is not readable, so directory identity cannot be verified; export is refused.", string.Empty);
+            return SafeWriteResult.Fail(ExecutionReasonCodes.UnsupportedIsolation, "The workspace directory handle could not be resolved to a verified path.", string.Empty);
         }
 
         var batch = new Batch(rootFd, rootPath);
@@ -339,6 +375,7 @@ internal static class PosixSafeFs
         var name = parts[^1];
         // Only an Add may create missing parents; a Modify/Delete of a file whose parent is missing fails without creating anything.
         var dirFd = ResolveDir(op, parts[..^1], batch, create: op.Kind == GuestChangeKind.Add);
+        AssertDirectoriesStable(batch, op.Path);
         var tmp = ".cfx-" + Guid.NewGuid().ToString("N");
 
         switch (op.Kind)
@@ -348,7 +385,8 @@ internal static class PosixSafeFs
                 batch.Temps.Add((dirFd, tmp));
                 WriteTemp(dirFd, tmp, op.NewBytes!, null, op.Path);
                 SafeTreeWriter.Hook("verified:" + op.Path);
-                if (PosixNative.RenameAt2(dirFd, tmp, dirFd, name, RenameNoReplace) != 0)
+                AssertDirectoriesStable(batch, op.Path);
+                if (PosixNative.RenameAt(dirFd, tmp, dirFd, name, PosixNative.RenameNoReplace) != 0)
                 {
                     var errno = Marshal.GetLastPInvokeError();
                     throw errno == EEXIST
@@ -369,18 +407,19 @@ internal static class PosixSafeFs
                 batch.Temps.Add((dirFd, tmp));
                 WriteTemp(dirFd, tmp, op.NewBytes!, mode, op.Path);
                 SafeTreeWriter.Hook("verified:" + op.Path);
-                if (PosixNative.RenameAt2(dirFd, tmp, dirFd, name, RenameExchange) != 0)
+                AssertDirectoriesStable(batch, op.Path);
+                if (PosixNative.RenameAt(dirFd, tmp, dirFd, name, PosixNative.RenameExchange) != 0)
                 {
                     var errno = Marshal.GetLastPInvokeError();
                     throw new SafeWriteAbortException(
-                        errno is ENOENT or ELOOP ? ExecutionReasonCodes.ExportRejectedConcurrentModification : ExecutionReasonCodes.ExportFailed,
+                        (errno == ENOENT || errno == ELoop) ? ExecutionReasonCodes.ExportRejectedConcurrentModification : ExecutionReasonCodes.ExportFailed,
                         $"exchange failed (errno {errno})", op.Path);
                 }
 
                 // `tmp` now holds whatever was at `name` at the instant of the exchange. It must still be the baseline.
                 if (HashOf(dirFd, tmp) != op.ExpectedSha256)
                 {
-                    if (PosixNative.RenameAt2(dirFd, tmp, dirFd, name, RenameExchange) != 0)
+                    if (PosixNative.RenameAt(dirFd, tmp, dirFd, name, PosixNative.RenameExchange) != 0)
                     {
                         // The concurrent writer's file is still in `tmp`: never delete it; keep and report it.
                         batch.Keep(tmp);
@@ -399,7 +438,7 @@ internal static class PosixSafeFs
                         return $"{op.Path} changed again after export; left as is";   // the baseline in `tmp` is dropped by the finally block
                     }
 
-                    if (PosixNative.RenameAt2(dirFd, tmp, dirFd, name, RenameExchange) != 0)
+                    if (PosixNative.RenameAt(dirFd, tmp, dirFd, name, PosixNative.RenameExchange) != 0)
                     {
                         batch.Keep(tmp);   // keep the original content rather than losing it
                         return $"could not restore {op.Path}; the original is preserved as '{tmp}'";
@@ -414,8 +453,9 @@ internal static class PosixSafeFs
             {
                 _ = ReadVerified(dirFd, name, op);
                 SafeTreeWriter.Hook("verified:" + op.Path);
+                AssertDirectoriesStable(batch, op.Path);
                 batch.Temps.Add((dirFd, tmp));
-                if (PosixNative.RenameAt2(dirFd, name, dirFd, tmp, RenameNoReplace) != 0)
+                if (PosixNative.RenameAt(dirFd, name, dirFd, tmp, PosixNative.RenameNoReplace) != 0)
                 {
                     var errno = Marshal.GetLastPInvokeError();
                     throw new SafeWriteAbortException(
@@ -425,7 +465,7 @@ internal static class PosixSafeFs
 
                 if (HashOf(dirFd, tmp) != op.ExpectedSha256)
                 {
-                    if (PosixNative.RenameAt2(dirFd, tmp, dirFd, name, RenameNoReplace) != 0)
+                    if (PosixNative.RenameAt(dirFd, tmp, dirFd, name, PosixNative.RenameNoReplace) != 0)
                     {
                         batch.Keep(tmp);   // the host's modified file: never delete
                         throw new SafeWriteAbortException(ExecutionReasonCodes.ExportRejectedConcurrentModification,
@@ -435,7 +475,7 @@ internal static class PosixSafeFs
                     throw new SafeWriteAbortException(ExecutionReasonCodes.ExportRejectedConcurrentModification, "host file changed between verification and delete; it was restored", op.Path);
                 }
 
-                batch.Undo.Add(() => PosixNative.RenameAt2(dirFd, tmp, dirFd, name, RenameNoReplace) == 0
+                batch.Undo.Add(() => PosixNative.RenameAt(dirFd, tmp, dirFd, name, PosixNative.RenameNoReplace) == 0
                     ? null
                     : $"could not restore deleted {op.Path} (the host recreated it); the host version stays");
                 break;
@@ -462,21 +502,24 @@ internal static class PosixSafeFs
                 var errno = Marshal.GetLastPInvokeError();
                 if (errno == ENOENT && create)
                 {
-                    if (PosixNative.MkdirAt(current, part, Convert.ToInt32("755", 8)) != 0 && Marshal.GetLastPInvokeError() != EEXIST)
+                    if (PosixNative.MkdirAt(current, part, Convert.ToInt32("755", 8)) == 0)
+                    {
+                        var parentForUndo = current;
+                        var createdName = part;
+                        batch.Undo.Add(() => PosixNative.UnlinkAt(parentForUndo, createdName, AtRemoveDir) == 0 ? null : $"could not remove created directory '{createdName}'");
+                    }
+                    else if (Marshal.GetLastPInvokeError() != EEXIST)
                     {
                         throw new SafeWriteAbortException(ExecutionReasonCodes.ExportFailed, "mkdir failed", op.Path);
                     }
 
-                    var parentForUndo = current;
-                    var createdName = part;
-                    batch.Undo.Add(() => PosixNative.UnlinkAt(parentForUndo, createdName, AtRemoveDir) == 0 ? null : $"could not remove created directory '{createdName}'");
                     fd = PosixNative.OpenAt(current, part, ORdonly | ODirectory | ONoFollow | OCloexec, 0);
                     errno = fd < 0 ? Marshal.GetLastPInvokeError() : 0;
                 }
 
                 if (fd < 0)
                 {
-                    throw errno is ELOOP or ENOTDIR
+                    throw (errno == ELoop || errno == ENOTDIR)
                         ? new SafeWriteAbortException(ExecutionReasonCodes.ExportRejectedLink, "a link or non-directory replaced a path component", op.Path)
                         : new SafeWriteAbortException(errno == ENOENT ? ExecutionReasonCodes.ExportRejectedConcurrentModification : ExecutionReasonCodes.ExportFailed, $"cannot open directory '{part}' (errno {errno})", op.Path);
                 }
@@ -522,9 +565,9 @@ internal static class PosixSafeFs
     {
         try
         {
-            return new FileInfo($"/proc/self/fd/{fd}").LinkTarget;
+            return OperatingSystem.IsMacOS() ? PosixNative.DarwinFdPath(fd) : new FileInfo($"/proc/self/fd/{fd}").LinkTarget;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or EntryPointNotFoundException or DllNotFoundException)
         {
             return null;
         }
@@ -532,11 +575,11 @@ internal static class PosixSafeFs
 
     private static (byte[] Bytes, UnixFileMode Mode) ReadVerified(int dirFd, string name, SafeWriteOp op)
     {
-        var fd = PosixNative.OpenAt(dirFd, name, ORdonly | ONoFollow | OCloexec, 0);
+        var fd = PosixNative.OpenAt(dirFd, name, ORdonly | ONoFollow | OCloexec | ONonblock, 0);
         if (fd < 0)
         {
             var errno = Marshal.GetLastPInvokeError();
-            throw errno == ELOOP
+            throw errno == ELoop
                 ? new SafeWriteAbortException(ExecutionReasonCodes.ExportRejectedLink, "target is a symlink", op.Path)
                 : new SafeWriteAbortException(ExecutionReasonCodes.ExportRejectedConcurrentModification, "target vanished or is unreadable (errno " + errno + ")", op.Path);
         }
@@ -576,7 +619,7 @@ internal static class PosixSafeFs
 
     private static string? HashOf(int dirFd, string name)
     {
-        var fd = PosixNative.OpenAt(dirFd, name, ORdonly | ONoFollow | OCloexec, 0);
+        var fd = PosixNative.OpenAt(dirFd, name, ORdonly | ONoFollow | OCloexec | ONonblock, 0);
         if (fd < 0)
         {
             return null;

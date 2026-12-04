@@ -48,6 +48,7 @@ public sealed class SessionChannel : IAsyncDisposable
     private CancellationTokenSource? _activeTurnCts;
     private string? _activeMessageId;
     private string? _activeOutcomeJobId;
+    private bool _activeOutcomeSummaryOnly;
     private string? _activeConversationId;
     private readonly StringBuilder _activeContent = new();
     private readonly StringBuilder _activeThinking = new();
@@ -365,7 +366,8 @@ public sealed class SessionChannel : IAsyncDisposable
                 isActive ? _activeToolOutputs.ToArray() : _lastCompletedToolOutputs.ToArray(),
                 isActive ? _toolOutputsTruncated : _lastCompletedToolOutputsTruncated,
                 _hasTurnTelemetry,
-                isActive ? _activeOutcomeJobId : null);
+                isActive ? _activeOutcomeJobId : null,
+                isActive && _activeOutcomeSummaryOnly);
         }
     }
 
@@ -406,6 +408,7 @@ public sealed class SessionChannel : IAsyncDisposable
 
                 var outcomeJobId = message.Source is GatewayMessageSource.TaskCompleted or GatewayMessageSource.TaskFailed
                     ? message.Meta.JobId : null;
+                var outcomeSummaryOnly = outcomeJobId is not null && message.Source == GatewayMessageSource.TaskCompleted;
                 GatewaySseEvent PublishTurnEvent(GatewaySseEvent evt, bool captureTelemetry, bool completeTurn)
                 {
                     // Background coordinator replies may arrive while the desktop has an optimistic user turn.
@@ -416,7 +419,8 @@ public sealed class SessionChannel : IAsyncDisposable
                             Payload = new Dictionary<string, object?>(fields)
                             {
                                 ["outcomeJobId"] = outcomeJobId,
-                                ["outcomeConversationId"] = message.ConversationId
+                                ["outcomeConversationId"] = message.ConversationId,
+                                ["outcomeSummaryOnly"] = outcomeSummaryOnly
                             }
                         };
                     }
@@ -430,6 +434,7 @@ public sealed class SessionChannel : IAsyncDisposable
                     _activeTurnCts = turnCts;
                     _activeMessageId = message.MessageId;
                     _activeOutcomeJobId = outcomeJobId;
+                    _activeOutcomeSummaryOnly = outcomeSummaryOnly;
                     _activeConversationId = message.ConversationId;
                     _activeContent.Clear();
                     _activeThinking.Clear();
@@ -625,6 +630,7 @@ public sealed class SessionChannel : IAsyncDisposable
         _activeTurnCts = null;
         _activeMessageId = null;
         _activeOutcomeJobId = null;
+        _activeOutcomeSummaryOnly = false;
         _activeConversationId = null;
         _activeContent.Clear();
         _activeThinking.Clear();

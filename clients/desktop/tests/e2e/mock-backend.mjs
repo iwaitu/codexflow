@@ -44,6 +44,7 @@ process.stdin.on('end', () => {
 
   const stateFile = process.env.MOCK_STATE_FILE;
   let selectedModel = process.env.MOCK_CHATGPT_ENABLED === '1' ? 'gpt-6.1-terra' : 'qwen3.8-27b-fp8';
+  const contextWindow = () => selectedModel === 'gpt-6.1-terra' ? 1050000 : 128000;
   const state = {
     epoch: `epoch-${process.pid}`,
     seq: 1,
@@ -187,7 +188,8 @@ process.stdin.on('end', () => {
           accounts: [{ id: 'oaiapp_mock', label: 'desktop@example.test', connected: true, planEnabled: true }] });
       }
       if (req.method === 'GET' && url.pathname === '/api/settings/model/catalog') {
-        return sendJson(200, [{ id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra' }, { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol' }]);
+        return sendJson(200, [{ id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra', contextWindowTokens: 1050000 },
+          { id: 'test-small', label: 'Test small model', contextWindowTokens: 128000 }]);
       }
       if ((req.method === 'GET' || req.method === 'PUT') && url.pathname === '/api/settings/model') {
         if (req.method === 'PUT') {
@@ -199,6 +201,7 @@ process.stdin.on('end', () => {
           apiUrl: 'http://10.0.30.247:8001/v1/{1}',
           apiMode: 'ChatCompletions',
           model: selectedModel,
+          contextWindowTokens: contextWindow(),
           maxTokensLength: 128000,
           temperature: null,
           topP: null,
@@ -299,9 +302,9 @@ process.stdin.on('end', () => {
           totalCachedPromptTokens: 0,
           totalCompletionTokens: 100,
           totalSessionTokens: 1300,
-          modelMaxTokens: 128000,
-          compressionTriggerTokens: 108800,
-          usageRatio: 0.01,
+          modelMaxTokens: contextWindow(),
+          compressionTriggerTokens: Math.ceil(contextWindow() * 0.85),
+          usageRatio: 1200 / contextWindow(),
           triggerRatio: 0.01,
         });
       }

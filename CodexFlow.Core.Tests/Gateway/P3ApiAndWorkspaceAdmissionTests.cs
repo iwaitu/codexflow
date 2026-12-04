@@ -492,6 +492,39 @@ public sealed class P3ApiAndWorkspaceAdmissionTests : IDisposable
     }
 
     [Fact]
+    public async Task CloneWorkspace_OpensOnlyTheCompletedCheckout_AndKeepsExistingFiles()
+    {
+        var parent = Path.Combine(_root, "projects");
+        Directory.CreateDirectory(parent);
+        var source = new Uri("https://github.com/example/project.git");
+        var git = new Mock<IGitService>();
+        git.Setup(service => service.CloneRepositoryAsync(source, It.IsAny<string>(), null, null))
+            .ReturnsAsync((Uri _, string checkout, string? _, string? _) =>
+            {
+                Directory.CreateDirectory(Path.Combine(checkout, ".git"));
+                File.WriteAllText(Path.Combine(checkout, "README.md"), "original checkout");
+                return true;
+            });
+        await using var host = await P3TestHost.StartAsync(_root, Path.Combine(_root, "global", "appsettings.json"),
+            ExecutionBackend.Local, ExecutionPermissionMode.Ask, gitService: git.Object);
+        using var client = host.CreateControlClient();
+
+        var request = new OpenLocalWorkspaceRequest(parent, RepositoryUrl: source.AbsoluteUri);
+        using var response = await client.PostAsJsonAsync("/api/gateway/workspaces", request);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var opened = await response.Content.ReadFromJsonAsync<OpenLocalWorkspaceResponse>();
+        var destination = Path.Combine(parent, "project");
+        Assert.Equal(destination, opened?.WorkspacePath);
+        Assert.Equal([destination], host.WorkspaceSettings.ReadAllowedLocalRepositoryRoots());
+        Assert.Equal([destination], Directory.GetDirectories(parent));
+
+        using var duplicate = await client.PostAsJsonAsync("/api/gateway/workspaces", request);
+        Assert.Equal(HttpStatusCode.Conflict, duplicate.StatusCode);
+        Assert.Equal("original checkout", File.ReadAllText(Path.Combine(destination, "README.md")));
+        git.Verify(service => service.CloneRepositoryAsync(source, It.IsAny<string>(), null, null), Times.Once);
+    }
+
+    [Fact]
     public async Task SessionAndConversationManagement_SupportsPagingRenameArchiveDeleteAndOwnershipChecks()
     {
         var globalSettings = Path.Combine(_root, "global", "appsettings.json");

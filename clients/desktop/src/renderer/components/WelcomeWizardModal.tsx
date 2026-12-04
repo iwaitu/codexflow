@@ -5,10 +5,10 @@ import { CheckCircle2, Link2, ShieldAlert, Wrench, X } from 'lucide-react';
 import type { EnvironmentReport, ExecutionBackendKind, ExecutionPermissionModeKind } from '@shared/ipc';
 import type { ModelSettings, SystemStatusSummary } from '../lib/apiClient';
 import { isExecutionRiskIncreasing } from '../lib/executionPolicy';
-import { DEFAULT_MAX_CONTEXT_TOKENS, parseModelSettingsInput } from '../lib/modelSettingsForm';
+import { parseModelSettingsInput } from '../lib/modelSettingsForm';
 import { CodexFlowBrand } from './CodexFlowBrand';
 import { EnvironmentCheckPanel } from './EnvironmentCheckPanel';
-import { MaxContextField } from './MaxContextField';
+import { ModelContextWindow } from './ModelContextWindow';
 
 interface WelcomeWizardModalProps {
   open: boolean;
@@ -32,9 +32,6 @@ export const WelcomeWizardModal: React.FC<WelcomeWizardModalProps> = ({
   const [apiUrl, setApiUrl] = useState(modelSettings?.apiUrl ?? '');
   const [apiMode, setApiMode] = useState(modelSettings?.apiMode ?? 'ChatCompletions');
   const [model, setModel] = useState(modelSettings?.model ?? '');
-  const [maxTokensLength, setMaxTokensLength] = useState(
-    String(modelSettings?.maxTokensLength ?? DEFAULT_MAX_CONTEXT_TOKENS),
-  );
   const [apiKey, setApiKey] = useState('');
   const [supportsMultimodal, setSupportsMultimodal] = useState(Boolean(modelSettings?.supportsMultimodal));
   const currentBackend = (systemStatus?.executionBackend as ExecutionBackendKind) || 'Local';
@@ -62,7 +59,6 @@ export const WelcomeWizardModal: React.FC<WelcomeWizardModalProps> = ({
     setApiUrl(modelSettings?.apiUrl ?? '');
     setApiMode(modelSettings?.apiMode ?? 'ChatCompletions');
     setModel(modelSettings?.model ?? '');
-    setMaxTokensLength(String(modelSettings?.maxTokensLength ?? DEFAULT_MAX_CONTEXT_TOKENS));
     setApiKey('');
     setSupportsMultimodal(Boolean(modelSettings?.supportsMultimodal));
     setBackend(currentBackend);
@@ -85,7 +81,6 @@ export const WelcomeWizardModal: React.FC<WelcomeWizardModalProps> = ({
       apiUrl,
       apiMode,
       model,
-      maxTokensLength,
       apiKey,
       ...(supportsMultimodal !== Boolean(modelSettings?.supportsMultimodal)
         ? { supportsMultimodal }
@@ -133,7 +128,6 @@ export const WelcomeWizardModal: React.FC<WelcomeWizardModalProps> = ({
       apiUrl,
       apiMode,
       model,
-      maxTokensLength,
       apiKey,
       ...(supportsMultimodal !== Boolean(modelSettings?.supportsMultimodal)
         ? { supportsMultimodal }
@@ -315,6 +309,7 @@ export const WelcomeWizardModal: React.FC<WelcomeWizardModalProps> = ({
               <ChatGptConnectionPanel authMode={modelSettings?.authMode ?? 'ApiKey'}
                 disabled={!controlPlaneAvailable} onUpdated={onSaved} />
               {modelSettings?.authMode === 'ChatGPT' && <p className="text-sky-300">已选择 ChatGPT 订阅，保存后可在输入框底部切换模型。</p>}
+              <ModelContextWindow tokens={modelSettings?.contextWindowTokens} />
               <div className="grid grid-cols-2 gap-3">
                 <fieldset disabled={modelSettings?.authMode === 'ChatGPT'} className="contents">
                 <label className="col-span-2 block">
@@ -372,13 +367,6 @@ export const WelcomeWizardModal: React.FC<WelcomeWizardModalProps> = ({
                     <option value="Responses">Responses</option>
                   </select>
                 </label>
-
-                <div className="col-span-2">
-                  <MaxContextField
-                    value={maxTokensLength}
-                    onChange={setMaxTokensLength}
-                  />
-                </div>
 
                 <label className="col-span-2 block">
                   <span className="mb-1 block text-slate-300">API Key（仅写入本地配置，不回显完整密钥）</span>

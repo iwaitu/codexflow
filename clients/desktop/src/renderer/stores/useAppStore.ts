@@ -355,7 +355,7 @@ function reduceSseEvent(
   const otherOutcomeConversation = typeof evtData.outcomeJobId === 'string' &&
     typeof evtData.outcomeConversationId === 'string' && state.activeConversationId !== null &&
     evtData.outcomeConversationId !== state.activeConversationId;
-  if (ownsJob(evtData.outcomeJobId) || otherOutcomeConversation) {
+  if (evtData.outcomeSummaryOnly === true || ownsJob(evtData.outcomeJobId) || otherOutcomeConversation) {
     switch (evt.event) {
       case 'done':
       case 'error':
@@ -1007,14 +1007,16 @@ function reduceSseEvent(
       }
       const content = String(evtData.content ?? evtData.text ?? '');
       const isArtifactVerification = evtData.noticeType === 'artifact_verification';
-      if (isArtifactVerification) {
+      const isWorkerCompletion = evtData.noticeType === 'worker_completion_summary';
+      const isConversationNotice = isArtifactVerification || isWorkerCompletion;
+      if (isConversationNotice) {
         refreshSessionJobs(get);
-        if (evtData.conversationId !== get().activeConversationId) {
+        if (typeof evtData.conversationId !== 'string' || evtData.conversationId !== get().activeConversationId) {
           return;
         }
       }
       if (content) {
-        const id = isArtifactVerification && typeof evtData.messageId === 'string'
+        const id = isConversationNotice && typeof evtData.messageId === 'string'
           ? evtData.messageId
           : `sys-${evt.id ?? Date.now()}`;
         set((s) => s.messages.some((message) => message.id === id) ? s : ({
@@ -1022,7 +1024,7 @@ function reduceSseEvent(
             ...s.messages,
             {
               id,
-              role: 'system',
+              role: isWorkerCompletion ? 'assistant' : 'system',
               content,
               ...(isArtifactVerification ? { messageType: 'notification' } : {}),
               createdUtc: new Date().toISOString(),

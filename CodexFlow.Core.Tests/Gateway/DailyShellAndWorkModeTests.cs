@@ -143,6 +143,7 @@ public sealed class DailyShellAndWorkModeTests : IDisposable
     public async Task DailySession_ToolSurface_ShouldExposeDailyToolsAndRunShell_AndDropThemAfterEnterPlanMode()
     {
         var roundsTools = new ConcurrentQueue<IReadOnlyList<string>>();
+        var systemPrompts = new ConcurrentQueue<string>();
         var enableSkillsFlags = new ConcurrentQueue<bool>();
         var round = 0;
 
@@ -151,6 +152,7 @@ public sealed class DailyShellAndWorkModeTests : IDisposable
             var r = Interlocked.Increment(ref round);
             var names = (request.Options?.Tools ?? []).OfType<AIFunction>().Select(t => t.Name).ToArray();
             roundsTools.Enqueue(names);
+            systemPrompts.Enqueue(string.Join('\n', request.Messages.Where(m => m.Role == ChatRole.System).Select(m => m.Text)));
             if (request.Options is VllmChatOptions vopts)
             {
                 enableSkillsFlags.Enqueue(vopts.EnableSkills);
@@ -209,6 +211,7 @@ public sealed class DailyShellAndWorkModeTests : IDisposable
         Assert.DoesNotContain("apply_patch", round1, StringComparer.OrdinalIgnoreCase);
         Assert.DoesNotContain("exec_cmd", round1, StringComparer.OrdinalIgnoreCase);
         Assert.DoesNotContain("ui_show_diff", round1, StringComparer.OrdinalIgnoreCase);
+        Assert.All(systemPrompts, prompt => Assert.DoesNotContain("是否需要我生成一份修复计划？", prompt, StringComparison.Ordinal));
 
         // EnableSkills must be false in Daily mode
         Assert.All(enableSkillsFlags, flag => Assert.False(flag));
@@ -219,6 +222,7 @@ public sealed class DailyShellAndWorkModeTests : IDisposable
 
         // Development mode NEVER exposes run_shell
         roundsTools.Clear();
+        systemPrompts.Clear();
         Interlocked.Exchange(ref round, 0);
         await processor.ProcessAsync(
             new GatewayMessage
@@ -226,12 +230,52 @@ public sealed class DailyShellAndWorkModeTests : IDisposable
                 Source = GatewayMessageSource.UserChat,
                 SessionId = devSessionId,
                 UserId = LocalUser.Id,
-                Content = "看看开发模式工具"
+                Content = "只分析项目的文件列表缺陷，先不要修改源码"
             },
             _ => ValueTask.CompletedTask,
             CancellationToken.None);
         var devRound1 = roundsTools.ToArray()[0];
         Assert.DoesNotContain("run_shell", devRound1, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("是否需要我生成一份修复计划？", systemPrompts.First(), StringComparison.Ordinal);
+        Assert.Contains("同意生成计划不等于批准执行", systemPrompts.First(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task WorkerCompletionPublishesTheSavedSummaryToItsConversation()
+    {
+        const string summary = "修复已完成，7 项测试通过。";
+        var llm = new FakeStreamingLlmExecutor((_, _) => [new ChatResponseUpdate(ChatRole.Assistant, summary)]);
+        await using var host = await StartHostAsync(llm);
+        using var scope = host.Services.CreateScope();
+        var chat = scope.ServiceProvider.GetRequiredService<CodexFlow.Application.IChatService>();
+        var session = await chat.CreateSession(LocalUser.Id, "Development repair");
+        var conversation = await chat.CreateConversationInSession(LocalUser.Id, session);
+        var processor = scope.ServiceProvider.GetRequiredService<IGatewayMessageProcessor>();
+        var events = new List<GatewaySseEvent>();
+
+        await processor.ProcessAsync(new GatewayMessage
+        {
+            Source = GatewayMessageSource.TaskCompleted,
+            SessionId = session,
+            ConversationId = conversation,
+            UserId = LocalUser.Id,
+            TaskId = "repair",
+            Content = "后台作业已完成",
+            Meta = new() { JobId = "repair-job", SingleTaskOnly = true }
+        }, evt =>
+        {
+            events.Add(evt);
+            return ValueTask.CompletedTask;
+        }, CancellationToken.None);
+
+        var saved = Assert.Single(await chat.GetConversationMessages(conversation));
+        Assert.Equal(summary, saved.AiContent);
+        var notice = Assert.IsAssignableFrom<IReadOnlyDictionary<string, object?>>(
+            Assert.Single(events, evt => evt.Type == GatewaySseEventType.SystemMessage).Payload);
+        Assert.Equal("worker_completion_summary", notice["noticeType"]);
+        Assert.Equal(conversation, notice["conversationId"]);
+        Assert.Equal(saved.Id + "_a", notice["messageId"]);
+        Assert.Equal(summary, notice["content"]);
     }
 
     [Fact]

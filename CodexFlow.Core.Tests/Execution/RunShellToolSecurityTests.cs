@@ -31,6 +31,17 @@ public sealed class RunShellToolSecurityTests : IDisposable
     }
 
     [Fact]
+    public void AdHocWorkerContextUsesTheHostJobIdWhenTheTaskIdIsBlank()
+    {
+        var context = TrustedExecutionContextFactory.ForJob("user", "session", "job", "", 0, _root,
+            baseCommit: null, taskScope: null);
+
+        Assert.Equal("job", context.TaskId);
+        Assert.Equal("job:0", context.AttemptId);
+        Assert.True(context.Validate().IsAllowed);
+    }
+
+    [Fact]
     public async Task RunShellTool_ShouldRefuse_WhenOriginInvalidOrPlanModeActiveOrBrokerMissing()
     {
         var ws = Path.Combine(_root, "ws-origin");

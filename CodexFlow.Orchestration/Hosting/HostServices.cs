@@ -34,6 +34,11 @@ namespace CodexFlow.Orchestration.Hosting
     public interface IGatewayChatStore
     {
         Task AddMessage(string userId, string conversationId, string userContent, string aiContent, int tokenUsed, string model, string replyId = "", string systemPrompt = "", string? thinkingContent = null);
+        async Task<string?> AddWorkerCompletionAsync(string userId, string conversationId, string content, string boundary)
+        {
+            await AddMessage(userId, conversationId, string.Empty, content, 0, "codex-v2", systemPrompt: boundary).ConfigureAwait(false);
+            return null;
+        }
         Task AddMessageWithToolcall(string userId, string conversationId, string userContent, string aiContent, int tokenUsed, string toolCall, string model, string replayId = "", string systemPrompt = "", string? thinkingContent = null)
             => AddMessage(userId, conversationId, userContent, aiContent, tokenUsed, model, replayId, systemPrompt, thinkingContent);
         Task SetName(string id, string name);

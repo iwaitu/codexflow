@@ -2239,6 +2239,17 @@ export type paths = {
                         "text/plain": components["schemas"]["ProblemDetails"];
                     };
                 };
+                /** @description Conflict */
+                409: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["GatewayErrorResponse"];
+                        "text/json": components["schemas"]["GatewayErrorResponse"];
+                        "text/plain": components["schemas"]["GatewayErrorResponse"];
+                    };
+                };
                 /** @description Service Unavailable */
                 503: {
                     headers: {
@@ -6085,6 +6096,8 @@ export type components = {
         };
         JsonElement: unknown;
         ModelChoice: {
+            /** Format: int32 */
+            contextWindowTokens?: null | number | string;
             id: string;
             label: string;
         };
@@ -6095,6 +6108,8 @@ export type components = {
             apiUrl: null | string;
             /** @default ApiKey */
             authMode: string;
+            /** Format: int32 */
+            contextWindowTokens?: null | number | string;
             /** Format: int32 */
             maxTokensLength: null | number | string;
             model: null | string;
@@ -6110,6 +6125,7 @@ export type components = {
         OpenLocalWorkspaceRequest: {
             name?: null | string;
             path: string;
+            repositoryUrl?: null | string;
         };
         OpenLocalWorkspaceResponse: {
             addedToAllowedRoots: boolean;
@@ -6749,6 +6765,7 @@ export type components = {
             isRunning: boolean;
             messageId: null | string;
             outcomeJobId?: null | string;
+            outcomeSummaryOnly?: null | boolean;
             partialContent?: null | string;
             partialThinking?: null | string;
         };

@@ -67,6 +67,7 @@ internal static class StreamingGatewayEndpoints
             .Produces<OpenLocalWorkspaceResponse>(StatusCodes.Status200OK, "text/plain", "application/json", "text/json")
             .Produces<GatewayErrorResponse>(StatusCodes.Status400BadRequest, "text/plain", "application/json", "text/json")
             .Produces<ProblemDetails>(StatusCodes.Status403Forbidden, "text/plain", "application/json", "text/json")
+            .Produces<GatewayErrorResponse>(StatusCodes.Status409Conflict, "text/plain", "application/json", "text/json")
             .Produces<GatewayErrorResponse>(StatusCodes.Status503ServiceUnavailable, "text/plain", "application/json", "text/json");
 
         endpoints.MapPost("/session/daily-assistant", static (

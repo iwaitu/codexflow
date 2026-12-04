@@ -38,7 +38,7 @@ The first-generation desktop application is implemented. The source version is *
 | Planning and approvals | Review plans and respond to tool execution approval cards before the relevant operation proceeds. |
 | Workspace inspection | Open the Files, Changes, and Jobs panels alongside the conversation. |
 | Execution | Use local execution or opt into a Docker backend for isolated execution and container verification. |
-| Model settings | Configure the endpoint, API mode, model, context limit, and sampling parameters from the desktop UI. |
+| Model settings | Configure the endpoint, API mode, model, and sampling parameters from the desktop UI. The context window is detected automatically. |
 | Business integrations | Manage OpenAPI / MCP business plugins, discover capabilities, and build reusable Skills through a five-step wizard. |
 | Local lifecycle | Let the desktop manage its backend, or connect it to an independently running local host. |
 | Persistence and recovery | Keep application state in SQLite; use SSE streaming with reconnection and reconciliation. |
@@ -249,7 +249,7 @@ Model settings saved through the UI are stored in the user-level `~/.codexflow/a
 
 The local desktop client also supports [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source). Choose **Continue with ChatGPT** in onboarding or Settings → Model Endpoint, then sign in and authorize plan usage in the system browser. Saved accounts keep separate registrations and credentials in `chatgpt-auth.json` under the user configuration directory; tokens stay in the backend. Signing out does not automatically switch to API key billing. Select the API key connection explicitly when needed. This integration is intended for open-source, locally hosted apps; available models and usage depend on the account and workspace grant.
 
-The model picker below the composer loads the current connection's model catalog and saves the selected model for subsequent requests across local sessions. Switching is disabled during the current turn. Settings links to ChatGPT usage, and the configured context limit should match the selected model.
+The model picker below the composer loads the current connection's model catalog and saves the selected model for subsequent requests across local sessions. Switching is disabled during the current turn. CodexFlow uses the provider's context-window metadata, with the official model specification as a fallback for OpenAI models. The detected window also sets the conversation compression threshold.
 
 Environment variables are useful for scripted standalone launches. Nested .NET settings use double underscores:
 

@@ -52,6 +52,9 @@ public static class OrchestrationServiceCollectionExtensions
     {
         var isDevelopment = sp.GetService<IHostEnvironment>()?.IsDevelopment() == true;
         var chatGpt = string.Equals(vllmConfig["AuthMode"], "ChatGPT", StringComparison.OrdinalIgnoreCase);
+        var catalog = sp.GetService<ChatGptConnectionService>();
+        var endpoint = vllmConfig["ApiUrl"];
+        var model = vllmConfig[chatGpt ? "ChatGPTModel" : "Model"];
         HttpMessageHandler transport = new SocketsHttpHandler
         {
             PooledConnectionLifetime = TimeSpan.FromMinutes(10), AllowAutoRedirect = !chatGpt
@@ -81,7 +84,8 @@ public static class OrchestrationServiceCollectionExtensions
             chatGpt ? true : vllmConfig.GetValue<bool?>("OmitSamplingParameters"),
             // The model's window in tokens. Set: a request that would not fit is shrunk before it is sent. Unset: the window is learned from
             // the provider's first "maximum context length" refusal, which is then also answered by shrinking and sending once more.
-            vllmConfig.GetValue<int?>("ContextWindowTokens"));
+            vllmConfig.GetValue<int?>("ContextWindowTokens"),
+            () => catalog?.GetContextWindow(endpoint, model, chatGpt));
     }
 
     /// <summary>The agent core, the gateway, the job runner and host-side acceptance.</summary>
@@ -162,6 +166,8 @@ public static class OrchestrationServiceCollectionExtensions
             var options = new CodexFlow.Core.Models.ContextCompressionTriggerOptions();
             configuration.GetSection(CodexFlow.Core.Models.ContextCompressionTriggerOptions.SectionName).Bind(options);
             SyncMaxContextTokens(options, configuration);
+            if (sp.GetService<ChatGptConnectionService>() is { } catalog)
+                options.UseDetectedModelWindow(catalog.GetActiveContextWindow);
 
             // 热更新场景：当 ~/.codexflow/appsettings.json 等配置源变更并重载时，立即同步上下文上限。
             ChangeToken.OnChange(
