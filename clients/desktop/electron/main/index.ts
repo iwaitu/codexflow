@@ -643,8 +643,13 @@ function registerIpcHandlers(manager: BackendManager): void {
     if (!valid || typeof input.action !== 'string') {
       return { ok: false, status: 400, errorCode: 'browser_panel_invalid_input', errorMessage: '浏览器操作参数无效。' };
     }
-    return callControlPlane(manager.getControlPlaneCredentials(), 'POST',
-      `/api/gateway/session/${encodeURIComponent(sessionId.trim())}/browser/panel`, input);
+    return callControlPlane(
+      manager.getControlPlaneCredentials(),
+      'POST',
+      `/api/gateway/session/${encodeURIComponent(sessionId.trim())}/browser/panel`,
+      input,
+      input.action === 'start' ? 45_000 : undefined,
+    );
   });
 
   ipcMain.handle(IPC_CHANNELS.startBrowserTakeover, async (event, sessionId: unknown, reason: unknown) => {
