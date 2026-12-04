@@ -15,7 +15,7 @@ function isPidAlive(pid: number): boolean {
   }
 }
 
-test('the clone URL field leaves room for text above and below its baseline', async () => {
+test('the clone URL field displays full standard and long URLs without clipping', async () => {
   const root = mkdtempSync(join(tmpdir(), 'codexflow-clone-dialog-'));
   const app = await electron.launch({
     args: [resolve(currentDir, '../../out/main/index.js'), `--user-data-dir=${join(root, 'profile')}`],
@@ -27,25 +27,38 @@ test('the clone URL field leaves room for text above and below its baseline', as
     await page.getByRole('button', { name: '克隆 Git 仓库', exact: true }).click();
     const input = page.getByRole('dialog').getByRole('textbox', { name: '仓库 HTTPS 地址' });
     await expect(input).toBeFocused();
-    await expect(input).toHaveCSS('font-size', '16px');
-    await expect(input).toHaveCSS('line-height', '28px');
+    await expect(input).toHaveCSS('font-size', '14px');
+    await expect(input).toHaveCSS('line-height', '24px');
 
-    const checkTextSpace = async () => {
+    const checkTextSpace = async (minHeight = 24) => {
       const bounds = (await input.boundingBox())!;
       const frame = (await input.locator('..').boundingBox())!;
       const topSpace = bounds.y - frame.y;
       const bottomSpace = frame.y + frame.height - bounds.y - bounds.height;
-      expect(bounds.height).toBeGreaterThanOrEqual(28);
+      const overflow = await input.evaluate((el) => ({
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+      }));
+      expect(bounds.height).toBeGreaterThanOrEqual(minHeight);
       expect(topSpace).toBeGreaterThanOrEqual(8);
       expect(bottomSpace).toBeGreaterThanOrEqual(8);
       expect(Math.abs(topSpace - bottomSpace)).toBeLessThanOrEqual(1);
+      expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.clientWidth);
+      expect(overflow.scrollHeight).toBeLessThanOrEqual(overflow.clientHeight);
     };
 
     await checkTextSpace();
-    const url = 'https://github.com/iwaitu/cleanapp-bug.git';
+    const url = 'https://github.com/iwaitu/codexflow.queryruntime.engine.git';
     await input.fill(url);
     await expect(input).toHaveValue(url);
     await checkTextSpace();
+
+    const longUrl = 'https://github.com/example-organization/very-long-repository-name-with-extra-segments-for-wrapping.git';
+    await input.fill(longUrl);
+    await expect(input).toHaveValue(longUrl);
+    await checkTextSpace(48);
   } finally {
     await app.close();
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
