@@ -22,6 +22,9 @@ namespace CodexFlow.Core.Agents.Tools;
 public sealed record ToolSearchScope(Func<IReadOnlyCollection<string>> Surface, int MaxResults = ToolSearchScope.DefaultMaxResults, ToolCallBudget? Budget = null)
 {
     public const int DefaultMaxResults = 8;
+
+    // An attempt with its own frozen surface reveals tools locally instead of mutating the shared registry.
+    internal Func<string, IReadOnlyList<ICodexTool>>? Discover { get; init; }
 }
 
 /// <summary>
@@ -108,8 +111,7 @@ public class ToolSearchMetaTool : ICodexTool
             });
         }
 
-        var matches = _registry.SearchTools(query).ToList();
-        var activeToolNames = _registry.GetActiveToolNames();
+        var matches = (_scope?.Discover?.Invoke(query) ?? _registry.SearchTools(query)).ToList();
 
         if (matches.Count == 0)
         {
@@ -127,6 +129,7 @@ public class ToolSearchMetaTool : ICodexTool
         }
 
         // 激活所有匹配的工具，并返回足够的选择上下文，避免模型只凭名称猜测工具风险。
+        var activeToolNames = _registry.GetActiveToolNames();
         var activated = new List<ToolSearchActivation>();
         foreach (var tool in matches)
         {
@@ -167,9 +170,12 @@ public class ToolSearchMetaTool : ICodexTool
 
     private CodexToolResult ScopedResult(string query, List<ICodexTool> matches, ToolSearchScope scope)
     {
-        foreach (var tool in matches)
+        if (scope.Discover is null)
         {
-            _registry.ActivateTool(tool.Name);
+            foreach (var tool in matches)
+            {
+                _registry.ActivateTool(tool.Name);
+            }
         }
 
         var surface = new HashSet<string>(scope.Surface(), StringComparer.OrdinalIgnoreCase);

@@ -128,7 +128,10 @@ public static class CodexToolFunctionAdapterFactory
             "remote_trigger"        => CreateForRemoteTrigger(tool, description),
             "push_notification"     => CreateForPushNotification(tool, description),
             "workflow"              => CreateForWorkflow(tool, description),
-            "tool_search"           => CreateForToolSearch(tool, description),
+            "tool_search"           => SupportsManagedToolReflection
+                ? CreateForToolSearch(tool, description)
+                : SourceGeneratedToolFunction.ToolSearch(tool, description),
+            CodexFlow.Core.Runtime.ForgeToolResultContext.ToolName => SourceGeneratedToolFunction.ForgeContext(tool, description),
             "list_business_skills"  => CreateForListBusinessSkills(tool, description),
             "run_business_skill"    => CreateForRunBusinessSkill(tool, description),
             _                       => SupportsManagedToolReflection

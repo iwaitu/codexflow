@@ -6,6 +6,7 @@ using System.Runtime.CompilerServices;
 using CodexFlow.Core.Abstractions;
 using CodexFlow.Core.Agents;
 using CodexFlow.Core.Models;
+using CodexFlow.Core.Telemetry;
 using CodexFlow.QueryRuntime.Models;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
@@ -277,7 +278,16 @@ internal sealed class CodexFlowRuntimeModelClient(
         var dynamicContext = await ResolveDynamicContextAsync(request, ct).ConfigureAwait(false);
         dynamicContext = MergeProgressGuard(dynamicContext, request);
 
-        var messages = NormalizeToolResults(request.Messages);
+        long removedToolResultChars = 0;
+        var projectedMessages = _coreRequest.ForgeToolResultContext?.Project(request.Messages, out removedToolResultChars) ?? request.Messages;
+        var messages = NormalizeToolResults(projectedMessages);
+        if (_coreRequest.EntryPoint == QueryLoopEntryPoint.ForgeWorker && _logger.IsEnabled(LogLevel.Debug))
+        {
+            var definitionChars = request.Tools.Sum(tool => (long)tool.Description.Length + tool.CanonicalName.Length +
+                (tool.InputSchema.ValueKind == System.Text.Json.JsonValueKind.Undefined ? 0 : tool.InputSchema.GetRawText().Length));
+            _logger.LogDebug("[ForgeModelInput] SessionId={SessionId} Step={StepId} Tools={Tools} ToolDefinitionChars={ToolDefinitionChars} RemovedToolResultChars={RemovedToolResultChars}",
+                _coreRequest.SessionId, request.StepId.Value, request.Tools.Count, definitionChars, removedToolResultChars);
+        }
         var parameters = request.Parameters;
 
         if (dynamicContext != null)

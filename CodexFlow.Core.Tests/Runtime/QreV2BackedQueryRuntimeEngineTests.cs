@@ -616,6 +616,41 @@ public sealed class QreV2BackedQueryRuntimeEngineTests
     }
 
     [Fact]
+    public async Task ForgeContext_ReplacesTheModelViewAndCanReadBackItsOriginal()
+    {
+        const string originalMarker = "ORIGINAL_TOOL_OUTPUT_MARKER";
+        var context = new ForgeToolResultContext();
+        var contextTool = CodexFlow.Core.Agents.CodexToolFunctionAdapterFactory.CreateAIFunction(context);
+        var command = AIFunctionFactory.Create(() => "$ git log\n" + originalMarker + new string('a', 3_000), "exec_cmd", "Read the git log.");
+        var read = AIFunctionFactory.Create(() => "recent result", "ivilson_read", "Read a file.");
+
+        static ChatResponseUpdate Call(string id, string tool, Dictionary<string, object?>? arguments = null)
+            => new(ChatRole.Assistant, [new FunctionCallContent(id, tool, arguments ?? new Dictionary<string, object?>())]);
+        static string ToolText(LLMExecutionRequest request) => string.Join('\n', request.Messages
+            .SelectMany(message => message.Contents.OfType<FunctionResultContent>()).Select(result => result.Result?.ToString()));
+
+        var llm = new ScriptedLlmExecutor(
+            Call("original", "exec_cmd"),
+            Call("recent1", "ivilson_read"),
+            Call("recent2", "ivilson_read"),
+            InspectingStep(request => Assert.Contains(originalMarker, ToolText(request), StringComparison.Ordinal),
+                Call("compress", contextTool.Name, new() { ["action"] = "summarize", ["reference"] = "original", ["summary"] = "Old commit history." })),
+            InspectingStep(request =>
+                {
+                    Assert.DoesNotContain(originalMarker, ToolText(request), StringComparison.Ordinal);
+                    Assert.Contains("Old commit history.", ToolText(request), StringComparison.Ordinal);
+                }, Call("readback", contextTool.Name, new() { ["action"] = "read", ["reference"] = "original" })),
+            InspectingStep(request => Assert.Contains(originalMarker, ToolText(request), StringComparison.Ordinal), TextStep("done")));
+
+        var result = await CreateEngine(llm).ExecuteAsync(CreateRequest() with
+        {
+            MaxRounds = 7, EntryPoint = QueryLoopEntryPoint.ForgeWorker,
+            AvailableTools = [command, read, contextTool], ForgeToolResultContext = context
+        }, new RecordingEventSink(), TestContext.Current.CancellationToken);
+        Assert.Equal("done", result.FinalText);
+    }
+
+    [Fact]
     public async Task FrozenCatalog_HiddenInvocation_IsNotExecuted()
     {
         var reads = 0;
