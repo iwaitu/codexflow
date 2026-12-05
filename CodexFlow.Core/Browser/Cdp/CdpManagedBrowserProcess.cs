@@ -332,7 +332,7 @@ internal sealed partial class CdpManagedBrowserProcess : ICdpBrowserRuntime
             process.BeginOutputReadLine();
 
             using var startupTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            startupTimeout.CancelAfter(TimeSpan.FromSeconds(20));
+            startupTimeout.CancelAfter(TimeSpan.FromSeconds(35));
 
             Uri wsEndpoint;
             try
@@ -348,7 +348,7 @@ internal sealed partial class CdpManagedBrowserProcess : ICdpBrowserRuntime
                     throw new InvalidOperationException("本机企业策略禁用了浏览器远程调试 (RemoteDebuggingAllowed=false)，无法启动受管浏览器。");
                 }
 
-                throw new TimeoutException($"等待浏览器 DevTools 端口就绪超时（20s）。{diag}");
+                throw new TimeoutException($"等待浏览器 DevTools 端口就绪超时（35s）。{diag}");
             }
 
             debugPort = wsEndpoint.Port;
