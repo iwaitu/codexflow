@@ -10,6 +10,7 @@ using CodexFlow.Application.Notifications;
 using CodexFlow.Application.Services;
 using CodexFlow.Core.Abstractions;
 using CodexFlow.Core.Agents;
+using CodexFlow.Core.Agents.Tools;
 using CodexFlow.Core.Models;
 using CodexFlow.Domain.Jobs;
 using CodexFlow.Core.Runtime;
@@ -2516,7 +2517,11 @@ namespace CodexFlow.Services.Background
                 }
 
                 var workerDefinition = workerDefinitions.GetRequired(WorkerType.Forge);
-                ActivateWorkerDeferredTools(toolRegistry, workerDefinition);
+                var selectForgeTools = BooleanConfiguration.Read(configuration, "Runtime:Forge:SelectTools", defaultValue: false);
+                var forgeContext = BooleanConfiguration.Read(configuration, "Runtime:Forge:OrganizeToolResults", defaultValue: false)
+                    ? new ForgeToolResultContext() : null;
+                if (!selectForgeTools)
+                    ActivateWorkerDeferredTools(toolRegistry, workerDefinition);
                 var runtimeContext = workerDefinitions.BuildRuntimeContext(WorkerType.Forge);
                 if (!usingShadowWorktree)
                 {
@@ -2528,11 +2533,21 @@ namespace CodexFlow.Services.Background
 
                 try
                 {
-                    IReadOnlyList<ICodexTool> BuildAvailableCodexTools(bool includeDeferred = false)
-                        => workerDefinitions
+                    IReadOnlyList<ICodexTool> GetForgeTools(bool includeDeferred)
+                    {
+                        var authorized = workerDefinitions
                             .FilterAvailableTools(WorkerType.Forge, (includeDeferred ? toolRegistry.GetAvailableTools(workerSession, true) : toolRegistry.GetAvailableTools(workerSession)))
                             .Where(static t => !string.Equals(t.Name, "run_shell", StringComparison.OrdinalIgnoreCase))
-                            .ToList();
+                            .ToArray();
+                        return forgeContext is null ? authorized : [.. authorized, forgeContext];
+                    }
+
+                    var toolVisibility = selectForgeTools
+                        ? new ForgeToolVisibility(toolRegistry, () => GetForgeTools(includeDeferred: true),
+                            runtimeContext.RequiredToolContract, sp.GetRequiredService<ILogger<ToolSearchMetaTool>>())
+                        : null;
+                    IReadOnlyList<ICodexTool> BuildAvailableCodexTools() => toolVisibility?.VisibleTools() ?? GetForgeTools(includeDeferred: false);
+                    var frozenToolCatalog = toolVisibility?.Catalog ?? GetForgeTools(includeDeferred: true);
 
                     IReadOnlyList<AIFunction> BuildAvailableTools()
                         => BuildAvailableCodexTools()
@@ -2556,6 +2571,7 @@ namespace CodexFlow.Services.Background
                         runtimeContext);
                     serviceDiagnostics["availableToolCount"] = availableTools.Count;
                     serviceDiagnostics["availableToolNames"] = availableTools.Select(t => t.Name).ToArray();
+                    serviceDiagnostics["frozenToolCount"] = frozenToolCatalog.Count;
 
                     var baseHead = await gitService.GetHeadHashAsync(activeWorkspacePath).ConfigureAwait(false) ?? "HEAD";
                     serviceDiagnostics["baseHead"] = baseHead;
@@ -2639,9 +2655,10 @@ namespace CodexFlow.Services.Background
                         },
                         AvailableTools = availableTools,
                         AvailableToolsProvider = BuildAvailableTools,
-                        FrozenToolCatalog = BuildAvailableCodexTools(includeDeferred: true).Select(CodexToolFunctionAdapterFactory.CreateAIFunction).ToArray(),
+                        FrozenToolCatalog = frozenToolCatalog.Select(CodexToolFunctionAdapterFactory.CreateAIFunction).ToArray(),
+                        ForgeToolResultContext = forgeContext,
                         AvailableCodexTools = availableCodexTools,
-                        AvailableCodexToolsProvider = () => BuildAvailableCodexTools(),
+                        AvailableCodexToolsProvider = BuildAvailableCodexTools,
                         WorkerContext = runtimeContext,
                         RequiredToolContract = runtimeContext.RequiredToolContract,
                         ApprovalOwnerKind = CodexFlow.Core.Execution.Approval.ApprovalOwnerKind.BackgroundJob,

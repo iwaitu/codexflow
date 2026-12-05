@@ -7,6 +7,8 @@ using CodexFlow.Core.Abstractions;
 using CodexFlow.Core.Agents;
 using CodexFlow.Core.Constants;
 using CodexFlow.Core.Models;
+using CodexFlow.Core.Runtime;
+using CodexFlow.Core.Workers;
 using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 using CoreToolSearch = CodexFlow.Core.Agents.Tools.ToolSearchMetaTool;
@@ -54,6 +56,40 @@ public class ToolSearchScopeTests
     private static CoreToolSearch Scoped(DefaultToolRegistry registry, params string[] exposed) =>
         new(registry, NullLogger<CoreToolSearch>.Instance,
             new CoreToolSearchScope(() => exposed));
+
+    [Fact]
+    public void ForgeDiscoveryRevealsOnlyFrozenAuthorizedToolsToTheSearchingAttempt()
+    {
+        var registry = new DefaultToolRegistry(NullLogger<DefaultToolRegistry>.Instance);
+        var read = new Stub("ivilson_read", "read a file");
+        var write = new Stub("hs_write", "write a file");
+        var visibleAfterSearch = new Stub("lsp_find_references", "find references");
+        var unavailable = new Stub("outside_surface", "find references elsewhere");
+        var addedLater = new Stub("new_reference_tool", "find references after the turn starts");
+        foreach (var tool in new[] { read, write, visibleAfterSearch, unavailable, addedLater })
+            registry.RegisterTool(tool, CoreLoading.Deferred);
+
+        IReadOnlyList<ICodexTool> authorized = [read, write, visibleAfterSearch];
+        var contract = new RequiredToolExecutionContract { Name = "write", AnyOfToolNames = [write.Name] };
+        ForgeToolVisibility NewAttempt() => new(registry, () => authorized, contract, NullLogger<CoreToolSearch>.Instance);
+        var attempt = NewAttempt();
+        var sibling = NewAttempt();
+        Assert.Equal([read.Name, write.Name, "tool_search"], attempt.VisibleTools().Select(tool => tool.Name));
+        Assert.Contains(visibleAfterSearch, attempt.Catalog);
+        authorized = [read, write, visibleAfterSearch, addedLater];
+
+        var result = Search(Assert.IsType<CoreToolSearch>(attempt.VisibleTools().Single(tool => tool.Name == "tool_search")), "find references");
+
+        Assert.Contains(visibleAfterSearch.Name, result, StringComparison.Ordinal);
+        Assert.DoesNotContain(unavailable.Name, result, StringComparison.Ordinal);
+        Assert.DoesNotContain(addedLater.Name, result, StringComparison.Ordinal);
+        Assert.Contains(visibleAfterSearch, attempt.VisibleTools());
+        Assert.DoesNotContain(visibleAfterSearch, sibling.VisibleTools());
+        Assert.DoesNotContain(visibleAfterSearch.Name, registry.GetActiveToolNames());
+
+        authorized = [read, write];
+        Assert.DoesNotContain(visibleAfterSearch, attempt.VisibleTools());
+    }
 
     [Fact]
     public void AScopedSearch_ReturnsAShortList_WithShortDescriptions_AndNoUnicodeEscapes()

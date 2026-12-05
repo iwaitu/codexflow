@@ -38,6 +38,26 @@ internal sealed partial class SourceGeneratedToolFunction(
     private static readonly JsonElement BuiltInSkillSchema = ParseElement(
         """{"type":"object","properties":{"name":{"type":"string","description":"内置 Skill ID"}},"required":["name"],"additionalProperties":false}""");
 
+    private static readonly JsonElement ForgeContextSchema = ParseElement("""
+        {"type":"object","properties":{"action":{"type":"string","enum":["list","summarize","read"]},"reference":{"type":["string","null"]},"summary":{"type":["string","null"],"maxLength":400},"offset":{"type":["integer","null"],"minimum":0}},"required":["action"],"additionalProperties":false}
+        """);
+    private static readonly JsonElement ToolSearchSchema = ParseElement(
+        """{"type":"object","properties":{"query":{"type":"string"}},"required":["query"]}""");
+
+    internal static AIFunction ToolSearch(ICodexTool tool, string description)
+        => new SourceGeneratedToolFunction(tool, tool.Name, description, ToolSearchSchema,
+            static input => new Dictionary<string, object?> { ["query"] = RequireString(input, "query") });
+
+    internal static AIFunction ForgeContext(ICodexTool tool, string description)
+        => new SourceGeneratedToolFunction(tool, tool.Name, description, ForgeContextSchema,
+            static input => new Dictionary<string, object?>
+            {
+                ["action"] = RequireString(input, "action"),
+                ["reference"] = ReadArgument(input, "reference", JsonContext.String),
+                ["summary"] = ReadArgument(input, "summary", JsonContext.String),
+                ["offset"] = ReadArgument(input, "offset", JsonContext.NullableInt32)
+            });
+
     internal static AIFunction ReadBuiltInSkill(ICodexTool tool, string description)
         => new SourceGeneratedToolFunction(tool, ReadBuiltInSkillTool.ToolName, description, BuiltInSkillSchema,
             static input => new Dictionary<string, object?> { ["name"] = RequireString(input, "name") });

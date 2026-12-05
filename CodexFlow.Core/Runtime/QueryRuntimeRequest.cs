@@ -55,6 +55,8 @@ public sealed record QueryRuntimeRequest
     /// <summary>Explicit bounded execution catalog for v2. Dynamic providers may only select from this snapshot.</summary>
     public IReadOnlyList<AIFunction>? FrozenToolCatalog { get; init; }
 
+    internal ForgeToolResultContext? ForgeToolResultContext { get; init; }
+
     /// <summary>
     /// 可用工具动态提供器。
     /// 当运行时存在 tool_search 激活 deferred 工具等场景时，

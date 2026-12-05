@@ -261,8 +261,12 @@ Environment variables are useful for scripted standalone launches. Nested .NET s
 | `VllmAgent__ApiKey` | Provider credential for the process environment. |
 | `Local__Port` | Standalone listening port; default `32586`. Managed mode requests a dynamic port. |
 | `Local__PreflightMode` | Startup checks: use `Report` to report problems without strict startup rejection, or `Off` to disable preflight. |
+| `Runtime__Forge__SelectTools` | Start each Forge attempt with common and contract-required tools. Discover other authorized tools with `tool_search`. Defaults to `false`. |
+| `Runtime__Forge__OrganizeToolResults` | Let Forge summarize older long command outputs and repeated reads in model requests. `forge_context` can retrieve the original within the same attempt. Defaults to `false`. |
 | `CODEXFLOW_DATA_DIR` | Desktop-managed backend data-directory override. |
 | `CODEXFLOW_BACKEND_BIN` | Desktop backend executable or DLL override. |
+
+The Forge settings can be enabled independently. Tool-result summaries apply to model requests while the runtime retains the original observations and verification receipts. Set `Logging__LogLevel__CodexFlow.Core.Runtime.QreV2BackedQueryRuntimeEngine=Debug` to record tool counts, tool-definition characters, and tool-result characters removed from model requests.
 
 In managed mode, host data defaults to the desktop application's user-data directory under `host-data`, and backend logs are under `logs/backend.log`. The desktop supplies access and control credentials through a pipe. Standalone mode writes discovery/token files for client connections. Back up the data directory with the host stopped; user-level settings are separate from that backup.
 
