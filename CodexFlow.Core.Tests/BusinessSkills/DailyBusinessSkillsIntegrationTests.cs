@@ -456,6 +456,7 @@ public sealed class DailyBusinessSkillsIntegrationTests : IDisposable
     public async Task RunTool_WhenTurnCancelled_ImmediatelyCallsCancelRunAsyncWithNoneToken()
     {
         var cancelCalled = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var pollingStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var mockRunService = new Mock<IBusinessSkillRunService>();
 
         mockRunService
@@ -472,15 +473,19 @@ public sealed class DailyBusinessSkillsIntegrationTests : IDisposable
 
         mockRunService
             .Setup(x => x.GetRunAsync("srun-cancel-me", It.IsAny<CancellationToken>()))
-            .ReturnsAsync(BusinessServiceResult<SkillRunDto>.Ok(new SkillRunDto
+            .ReturnsAsync(() =>
             {
-                RunId = "srun-cancel-me",
-                SkillId = "sk-slow",
-                SkillVersion = 1,
-                Status = SkillRunStatus.Running,
-                CreatedAtUtc = DateTimeOffset.UtcNow,
-                UpdatedAtUtc = DateTimeOffset.UtcNow
-            }));
+                pollingStarted.TrySetResult();
+                return BusinessServiceResult<SkillRunDto>.Ok(new SkillRunDto
+                {
+                    RunId = "srun-cancel-me",
+                    SkillId = "sk-slow",
+                    SkillVersion = 1,
+                    Status = SkillRunStatus.Running,
+                    CreatedAtUtc = DateTimeOffset.UtcNow,
+                    UpdatedAtUtc = DateTimeOffset.UtcNow
+                });
+            });
 
         mockRunService
             .Setup(x => x.CancelRunAsync("srun-cancel-me", It.IsAny<CancellationToken>()))
@@ -528,11 +533,13 @@ public sealed class DailyBusinessSkillsIntegrationTests : IDisposable
             softTimeout: TimeSpan.FromSeconds(30),
             pollInterval: TimeSpan.FromMilliseconds(50));
 
-        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(120));
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => runTool.ExecuteAsync(new Dictionary<string, object?> { ["skillId"] = "sk-slow" }, cts.Token));
+        using var cts = new CancellationTokenSource();
+        var executeTask = runTool.ExecuteAsync(new Dictionary<string, object?> { ["skillId"] = "sk-slow" }, cts.Token);
+        await pollingStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        await cts.CancelAsync();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => executeTask);
 
-        var cancelledRunId = await cancelCalled.Task.WaitAsync(TimeSpan.FromSeconds(3));
+        var cancelledRunId = await cancelCalled.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal("srun-cancel-me", cancelledRunId);
     }
 

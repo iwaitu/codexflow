@@ -2295,7 +2295,11 @@ namespace CodexFlow.Services.Background
                 var workerDefinitions = ResolveRequiredService<IWorkerDefinitionRegistry>(sp, serviceDiagnostics);
                 var gitService = ResolveRequiredService<IGitService>(sp, serviceDiagnostics);
                 var configuration = TryResolveOptionalService<IConfiguration>(sp, serviceDiagnostics);
-                if (configuration?.GetValue<int?>("Runtime:Forge:RoundLimit") is > 0 and var roundLimit)
+                if (int.TryParse(
+                        configuration?["Runtime:Forge:RoundLimit"],
+                        System.Globalization.NumberStyles.Integer,
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        out var roundLimit) && roundLimit > 0)
                 {
                     maxRounds = Math.Min(maxRounds, roundLimit);
                 }
