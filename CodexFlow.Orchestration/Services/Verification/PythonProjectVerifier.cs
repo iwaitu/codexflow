@@ -3,6 +3,7 @@
 // If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using CodexFlow.Core.Execution;
+using static CodexFlow.Contracts.PythonArtifactVerificationCommands;
 
 namespace CodexFlow.Services.Verification;
 
@@ -17,29 +18,22 @@ namespace CodexFlow.Services.Verification;
 /// </remarks>
 public sealed class PythonProjectVerifier : IProjectVerifier
 {
-    private const string ResultsDirectory = ".codex-verification-results";
-    private const string JUnitReport = ResultsDirectory + "/junit.xml";
-    private static readonly string[] MarkerFiles = ["pyproject.toml", "requirements.txt", "setup.py", "setup.cfg"];
-
     public string Language => "python";
 
     public string? ImageConfigurationKey => "ArtifactVerification:PythonImage";
 
     public async Task<bool> DetectAsync(IIsolatedExecutionSession snapshot, CancellationToken ct)
-        => (await snapshot.ReadEvidenceAsync(MarkerFiles, ct)).Count > 0;
+        => (await snapshot.ReadEvidenceAsync(ProjectMarkers, ct)).Count > 0;
 
     public async Task<string?> VerifyAsync(VerificationStageRunner runner, CancellationToken ct)
     {
         var isolated = runner.Session;
-        var markers = (await isolated.ReadEvidenceAsync(MarkerFiles, ct)).Select(x => x.RelativePath).Distinct(StringComparer.Ordinal)
+        var markers = (await isolated.ReadEvidenceAsync(ProjectMarkers, ct)).Select(x => x.RelativePath).Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal).ToArray();
         if (markers.Length == 0) return "ArtifactProjectCoverageUnavailable";
         runner.Receipt = runner.Receipt with { VerificationProjects = markers };
 
-        const string pip = "/tmp/venv/bin/pip install --no-index --find-links /pip-wheels";
-        var restore = await runner.RunAsync("restore", ["sh", "-c",
-            "python -m venv /tmp/venv && " + pip + " pytest && " +
-            "if [ -f requirements.txt ]; then " + pip + " -r requirements.txt; else " + pip + " .; fi"], ct);
+        var restore = await runner.RunAsync("restore", Restore(), ct);
         if (!VerificationStageRunner.Succeeded(restore))
         {
             runner.Receipt = runner.Receipt with { BuildExitCode = restore.ExitCode };
@@ -47,14 +41,14 @@ public sealed class PythonProjectVerifier : IProjectVerifier
         }
 
         // Python has no build; compiling every file is the cheapest check that the sources at least parse.
-        var build = await runner.RunAsync("build", ["/tmp/venv/bin/python", "-m", "compileall", "-q", "."], ct);
+        var build = await runner.RunAsync("build", Build(), ct);
         runner.Receipt = runner.Receipt with { BuildPassed = VerificationStageRunner.Succeeded(build), BuildExitCode = build.ExitCode };
         if (!runner.Receipt.BuildPassed) return "ArtifactBuildFailed";
 
         var cleanEvidence = await isolated.RunAsync(new(["rm", "-rf", "--", ResultsDirectory]), ct);
         if (!VerificationStageRunner.Succeeded(cleanEvidence)) return "ArtifactEvidenceCleanupFailed";
 
-        var tests = await runner.RunAsync("test", ["/tmp/venv/bin/python", "-m", "pytest", "-q", "-p", "no:cacheprovider", "--junitxml=" + JUnitReport], ct);
+        var tests = await runner.RunAsync("test", Test(), ct);
         runner.Receipt = runner.Receipt with { TestExitCode = tests.ExitCode };
         if (!VerificationStageRunner.Succeeded(tests)) return "ArtifactTestsFailed";
 

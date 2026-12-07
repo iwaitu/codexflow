@@ -106,6 +106,23 @@ export function BackgroundJobCard({ jobIds }: { jobIds: string[] }) {
                   <span className="shrink-0 text-slate-400">{t(stateLabels[state])}</span>
                 </div>
                 {job && <JobRecovery key={`${id}:${job.attempt}`} job={job} />}
+                {job?.forgeRun && (state === 'FailedRecoveryNeeded' || state === 'Failed') && (
+                  <div className="space-y-1 break-words text-slate-400">
+                    <p>{t('jobs.roundsUsed', { used: job.forgeRun.totalRounds, total: job.forgeRun.roundBudget })}</p>
+                    <p>{job.forgeRun.lastVerification
+                      ? t('jobs.lastVerification', {
+                        kind: job.forgeRun.lastVerification.kind,
+                        outcome: job.forgeRun.lastVerification.outcome === 'passed' ? t('jobs.verificationPassed')
+                          : job.forgeRun.lastVerification.outcome === 'failed' ? t('jobs.verificationFailed') : t('jobs.verificationNotRun'),
+                      })
+                      : t('jobs.noVerificationYet')}</p>
+                    {!!job.forgeRun.changedFiles?.length && (
+                      <p>{t(job.forgeRun.worktreeRetained ? 'jobs.retainedFiles' : 'jobs.observedFiles', {
+                        files: job.forgeRun.changedFiles.join(', '),
+                      })}</p>
+                    )}
+                  </div>
+                )}
                 {detail && (
                   <div className="space-y-1 break-words text-slate-300 [&_code]:font-mono [&_li]:ml-4 [&_ol]:list-decimal [&_ul]:list-disc">
                     <ReactMarkdown

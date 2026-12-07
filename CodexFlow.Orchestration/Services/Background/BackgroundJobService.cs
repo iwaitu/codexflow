@@ -320,7 +320,11 @@ namespace CodexFlow.Services.Background
                 JobId = job.JobId,
                 SessionId = job.SessionId,
                 TaskId = job.TaskId,
-                Payload = "{}"
+                Payload = isForge ? OrchestrationPayloadJson.Write(
+                    ("attempt", job.Attempt),
+                    ("detailCode", detailCode),
+                    ("previousForgeRun", JobViewService.ReadPreviousForgeRun(
+                        WorkerProjectionHelpers.ParseJson(job.ResultPayloadJson), originalAttempt))) : "{}"
             };
 
             if (await _store.ApplyTransitionsAsync([new JobTransition(
@@ -565,6 +569,19 @@ namespace CodexFlow.Services.Background
 
             var originalStatus = job.Status;
             var originalToken = job.ClaimToken;
+            var originalAttempt = job.Attempt;
+            var startsNewForgeAttempt = originalStatus == BackgroundJobStatus.FailedRecoveryNeeded &&
+                WorkerJobTypes.TryResolveWorkerType(job.JobType, out var workerType) && workerType == WorkerType.Forge;
+            var eventPayload = payloadJson ?? "{}";
+            if (startsNewForgeAttempt)
+            {
+                job.Attempt++;
+                var recoveryEvent = WorkerProjectionHelpers.ParseJson(eventPayload) ?? new JObject();
+                recoveryEvent["attempt"] = job.Attempt;
+                recoveryEvent["previousForgeRun"] = JobViewService.ReadPreviousForgeRun(
+                    WorkerProjectionHelpers.ParseJson(job.ResultPayloadJson), originalAttempt);
+                eventPayload = recoveryEvent.ToString(Formatting.None);
+            }
 
             if (payloadJson != null)
             {
@@ -611,11 +628,11 @@ namespace CodexFlow.Services.Background
                 JobId = job.JobId,
                 SessionId = job.SessionId,
                 TaskId = job.TaskId,
-                Payload = payloadJson ?? "{}"
+                Payload = eventPayload
             };
 
             if (await _store.ApplyTransitionsAsync([new JobTransition(JobTransitionKind.Resume, job,
-                    originalStatus, originalToken, job.Attempt, ev, checkpoint, latestCheckpoint?.CheckpointId)]) == 0)
+                    originalStatus, originalToken, originalAttempt, ev, checkpoint, latestCheckpoint?.CheckpointId)]) == 0)
             {
                 return BackgroundJobCommandResult.Conflict;
             }

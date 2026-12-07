@@ -20,6 +20,7 @@ internal static class ForgeProgressGuard
 
     /// <summary>A forced call whose arguments the model has not prepared fails the same way each round, so forcing stops after this many rounds.</summary>
     public const int MaxForcedRounds = 2;
+    public const int BudgetWarningRounds = 3;
 
     // The tool the worker's prompt names for edits first; apply_patch needs a ready patch and is the last resort.
     private static readonly string[] WriteToolPreference = ["hs_write", "ivilson_write", "write_file"];
@@ -57,6 +58,24 @@ internal static class ForgeProgressGuard
         {
             Messages = [new ChatMessage(ChatRole.User, text)],
             RequiredToolName = force ? writeToolName : null
+        };
+    }
+
+    public static QueryRuntimeDynamicContextResult BuildAdvisory(
+        int consecutiveReadCalls, int roundsRemaining, bool budgetWarning, RuntimeVerificationReceipt? lastVerification)
+    {
+        var progress = consecutiveReadCalls >= NudgeAfterCalls
+            ? $"连续进行了 {consecutiveReadCalls} 次只读调用。"
+            : string.Empty;
+        var budget = budgetWarning
+            ? "请准备用已有证据收尾，说明已完成、已验证和仍未完成的事项。"
+            : "根据已有证据选择继续定位、实施修改或验证；缺少关键信息时说明缺口。";
+        var verification = lastVerification == null
+            ? "本次尝试暂无验证回执。"
+            : $"最近一次验证回执为 {lastVerification.Kind}，结果为 {lastVerification.Outcome}。";
+        return new QueryRuntimeDynamicContextResult
+        {
+            Messages = [new ChatMessage(ChatRole.User, $"[SYSTEM] 剩余 {roundsRemaining} 轮。{progress}{verification}{budget}")]
         };
     }
 }

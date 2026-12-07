@@ -9,6 +9,7 @@ using CodexFlow.Core.Abstractions;
 using CodexFlow.Core.Agents;
 using CodexFlow.Core.Models;
 using CodexFlow.Core.Telemetry;
+using CodexFlow.Core.Workers;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -780,8 +781,7 @@ public sealed class QreV2BackedQueryRuntimeEngine : IQueryRuntimeEngine
                 return fromProvider;
             }
 
-            var writeTool = ForgeProgressGuard.PickWriteTool(request.Tools.Select(static tool => tool.CanonicalName));
-            var guard = ForgeProgressGuard.Build(coreRequest.EntryPoint, evidence.CallsSinceLastWrite, writeTool, evidence.ForcedWriteRounds);
+            var guard = evidence.BuildForgeProgress(ReadStepIndex(request.StepId), request.Tools.Select(static tool => tool.CanonicalName));
             if (guard == null)
             {
                 return fromProvider;
@@ -972,7 +972,10 @@ public sealed class QreV2BackedQueryRuntimeEngine : IQueryRuntimeEngine
         private readonly List<UnappliedPreviewEvidence> _previews = [];
         private readonly Queue<RuntimeVerificationReceipt> _receipts = new();
         private int _callsSinceWrite;
+        private int _consecutiveReadCalls;
         private int _forcedWriteRounds;
+        private bool _forgeProgressReminded;
+        private bool _forgeBudgetWarned;
         private WorkerStatusReport? _workerReport;
         private bool _wroteSinceReport;
 
@@ -986,20 +989,39 @@ public sealed class QreV2BackedQueryRuntimeEngine : IQueryRuntimeEngine
             get { lock (_gate) { return _receipts.ToArray(); } }
         }
 
-        public int ForcedWriteRounds
-        {
-            get { lock (_gate) { return _forcedWriteRounds; } }
-        }
-
         public void NoteForcedWriteRound()
         {
             lock (_gate) { _forcedWriteRounds++; }
         }
 
-        /// <summary>Tool calls since the last real (not dryRun) successful write; a preview changes nothing, so it does not reset the count.</summary>
-        public int CallsSinceLastWrite
+        public QueryRuntimeDynamicContextResult? BuildForgeProgress(int stepIndex, IEnumerable<string> visibleTools)
         {
-            get { lock (_gate) { return _callsSinceWrite; } }
+            if (request.EntryPoint != QueryLoopEntryPoint.ForgeWorker)
+            {
+                return null;
+            }
+
+            lock (_gate)
+            {
+                if (!request.AdvisoryForgeProgress)
+                {
+                    return ForgeProgressGuard.Build(request.EntryPoint, _callsSinceWrite,
+                        ForgeProgressGuard.PickWriteTool(visibleTools), _forcedWriteRounds);
+                }
+
+                // QRE indices are zero-based; the budget includes the upcoming request.
+                var remaining = Math.Max(0, request.MaxRounds - stepIndex);
+                var progressReminder = !_forgeProgressReminded && _consecutiveReadCalls >= ForgeProgressGuard.NudgeAfterCalls;
+                var budgetWarning = !_forgeBudgetWarned && remaining is > 0 and <= ForgeProgressGuard.BudgetWarningRounds;
+                if (!progressReminder && !budgetWarning)
+                {
+                    return null;
+                }
+
+                _forgeProgressReminded |= progressReminder;
+                _forgeBudgetWarned |= budgetWarning;
+                return ForgeProgressGuard.BuildAdvisory(_consecutiveReadCalls, remaining, budgetWarning, _receipts.LastOrDefault());
+            }
         }
 
         public void Record(ToolExecutionResult result)
@@ -1009,6 +1031,12 @@ public sealed class QreV2BackedQueryRuntimeEngine : IQueryRuntimeEngine
                 _callsSinceWrite = result.Success && !result.DryRun && ToolClassification.IsWriteTool(result.ToolName)
                     ? 0
                     : _callsSinceWrite + 1;
+                if (request.AdvisoryForgeProgress)
+                {
+                    _consecutiveReadCalls = DefaultWorkerDefinitionRegistry.IsReadOnlyWorkspaceTool(result.ToolName)
+                        ? _consecutiveReadCalls + 1
+                        : 0;
+                }
 
                 if (result.Success && !result.DryRun && ToolClassification.IsWriteTool(result.ToolName))
                 {

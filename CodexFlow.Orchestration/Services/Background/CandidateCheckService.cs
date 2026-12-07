@@ -294,8 +294,6 @@ public sealed class CandidateCheckService(IServiceScopeFactory scopes, IConfigur
         return true;
     }
 
-    private static readonly string[] PythonProjectMarkers = ["pyproject.toml", "requirements.txt", "setup.py", "setup.cfg"];
-
     private static bool IsCandidateEligibleStatus(BackgroundJobStatus status)
         => status is BackgroundJobStatus.Failed or BackgroundJobStatus.FailedRecoveryNeeded;
 
@@ -328,7 +326,7 @@ public sealed class CandidateCheckService(IServiceScopeFactory scopes, IConfigur
              path.EndsWith(".vbproj", StringComparison.OrdinalIgnoreCase)) &&
             WorkspacePath.TryNormalizeStrict(path, out _, out _));
         var hasNode = treePaths.Any(path => string.Equals(path, NodeArtifactVerificationCommands.Project, StringComparison.Ordinal));
-        var hasPython = treePaths.Any(path => PythonProjectMarkers.Contains(path, StringComparer.Ordinal));
+        var hasPython = treePaths.Any(path => PythonArtifactVerificationCommands.ProjectMarkers.Contains(path, StringComparer.Ordinal));
 
         if (hasDotNet && hasNode)
         {

@@ -2,6 +2,7 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
 // If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using CodexFlow.Core.Agents.Tools;
 using CodexFlow.Core.Execution;
 using CodexFlow.Core.Models;
 using CodexFlow.Core.Runtime;
@@ -54,10 +55,7 @@ public sealed class TaskScopeInterventionHook : IQueryRuntimeInterventionHook
     };
 
     private static readonly string[] PathArgumentKeys = ["path", "file_path", "filePath", "filepath", "target_file", "target_path", "notebook_path"];
-    private static readonly string[] PatchArgumentKeys = ["patch", "input", "content", "request"];
-    private static readonly Regex PatchTargetLineRegex = new(
-        @"^\*\*\* (?:(?<op>Add|Update|Delete) File|Move to): (?<path>.+?)\s*$",
-        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Multiline);
+    private static readonly string[] PatchArgumentKeys = ["patch", "patch_content", "input", "content", "request"];
 
     private readonly bool _enforceCapabilities;
     private readonly bool _requireScopeForWrites;
@@ -256,7 +254,7 @@ public sealed class TaskScopeInterventionHook : IQueryRuntimeInterventionHook
         return ValueTask.FromResult(QueryRuntimeIntervention.None);
     }
 
-    private static IEnumerable<PathTarget> ExtractPathTargetsFromArguments(IDictionary<string, object?> arguments)
+    private IEnumerable<PathTarget> ExtractPathTargetsFromArguments(IDictionary<string, object?> arguments)
     {
         foreach (var key in PathArgumentKeys)
         {
@@ -351,7 +349,7 @@ public sealed class TaskScopeInterventionHook : IQueryRuntimeInterventionHook
         }
     }
 
-    private static IEnumerable<PathTarget> ExtractPatchTargets(object? value)
+    private IEnumerable<PathTarget> ExtractPatchTargets(object? value)
     {
         switch (value)
         {
@@ -426,24 +424,10 @@ public sealed class TaskScopeInterventionHook : IQueryRuntimeInterventionHook
         }
     }
 
-    private static IEnumerable<PathTarget> ExtractPatchTargetsFromText(string text)
+    private IEnumerable<PathTarget> ExtractPatchTargetsFromText(string text)
     {
-        if (string.IsNullOrWhiteSpace(text))
-        {
-            yield break;
-        }
-
-        foreach (Match match in PatchTargetLineRegex.Matches(text))
-        {
-            var path = match.Groups["path"].Value.Trim();
-            if (string.IsNullOrWhiteSpace(path))
-            {
-                continue;
-            }
-
-            var op = match.Groups["op"].Value;
-            yield return new PathTarget(path, IsNewFile: string.Equals(op, "Add", StringComparison.OrdinalIgnoreCase));
-        }
+        var root = _workspaceRoot ?? new TrustedExecutionContextAccessor().Current?.WorkspaceRoot;
+        return PatchPayloadNormalizer.ReadTargets(text, root).Select(target => new PathTarget(target.Path, target.IsNewFile));
     }
 
     private bool TryBuildBlockedCommandIntervention(

@@ -5,16 +5,32 @@
 """Tests for the developer-simulation tooling. No network: the host is replaced by a fake client."""
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 DEVSIM = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(DEVSIM))
 
 import client as c  # noqa: E402
 import scenario as s  # noqa: E402
+
+
+class GatewayJobHistoryTests(unittest.TestCase):
+    def test_job_retries_include_forge_recovery_but_exclude_approval_resumes(self):
+        host = c.GatewayClient()
+        recovery = {"attempt": 1, "previousForgeRun": {"attempt": 0, "totalRounds": 4, "inputTokens": 54}}
+        retry = {"attempt": 2, "previousForgeRun": {"attempt": 1, "totalRounds": 5, "inputTokens": 38}}
+        events = [
+            {"eventType": "JobResumed", "payloadJson": "{}"},
+            {"eventType": "JobResumed", "payloadJson": json.dumps(recovery)},
+            {"eventType": "JobRetried", "payloadJson": json.dumps(retry)},
+        ]
+        with patch.object(host, "get_json", return_value={"events": events}):
+            self.assertEqual([recovery, retry], host.job_retries("job-1"))
 
 
 def feed(accumulator: c.SseAccumulator, *lines: str) -> bool:
@@ -47,6 +63,19 @@ class SseAccumulatorTests(unittest.TestCase):
         self.assertFalse(feed(acc, "event: done", 'data: {"messageId":"someone-elses"}'))
         self.assertFalse(acc.result.done)
         self.assertTrue(feed(acc, "event: done", 'data: {"messageId":"mine"}'))
+
+    def test_worker_completion_captures_timestamp_without_adding_content_to_the_turn(self):
+        acc = c.SseAccumulator("current")
+        completed_at = "2026-12-05T10:04:46Z"
+        self.assertFalse(feed(
+            acc, "event: system_message",
+            "data: " + json.dumps({"noticeType": "worker_completion_summary", "jobId": "job-1",
+                                   "completedAtUtc": completed_at, "content": "另一个作业的通知"}),
+        ))
+        feed(acc, "event: content", 'data: {"content":"当前轮次"}',
+             "event: done", 'data: {"messageId":"current"}')
+        self.assertEqual({"job-1": completed_at}, acc.result.worker_notifications)
+        self.assertEqual("当前轮次", acc.result.reply)
 
     def test_an_error_event_ends_the_message_and_keeps_the_reason(self):
         acc = c.SseAccumulator("m1")
@@ -139,8 +168,28 @@ class EvaluateTests(unittest.TestCase):
         self.assertTrue(self.ok(s.evaluate({"verify": {"failure_code": "ArtifactRestoreFailed"}}, chat=None, jobs=[], tasklist=None,
                                            receipt={"failureCode": "ArtifactRestoreFailed"}, failure_codes=[])))
 
+    def test_independent_verification_requires_identity_and_a_clean_terminal_result(self):
+        expect = {"verify": {"identity_verified": True, "failure_code": None, "audit_state": "Pass"}}
+        receipt = {"identityVerified": True, "failureCode": None, "audit": {"state": 1}}
+        for actual, passed in ((receipt, True), ({**receipt, "identityVerified": False}, False),
+                               ({**receipt, "failureCode": "SecurityGateNotPassed"}, False)):
+            self.assertEqual(passed, self.ok(s.evaluate(expect, chat=None, jobs=[], tasklist=None,
+                                                        receipt=actual, failure_codes=[])))
+
 
 class ValidationTests(unittest.TestCase):
+    def test_forge_fixture_analysis_precedes_plan_and_disallows_plan_creation_or_dispatch(self):
+        scenario = s.load_scenario(DEVSIM / "scenarios" / "bugfix-python-pager.json")
+        expanded = s.with_read_only_analysis(scenario)
+        s.validate_scenario(expanded)
+        self.assertEqual([step["name"] for step in expanded["steps"]][:3],
+                         ["clone the project", "read-only analysis", "plan"])
+        self.assertEqual(expanded["steps"][1]["expect"],
+                         {"reply_not_empty": True, "tools_exclude": ["create_session_plan"], "jobs": {"none": True}})
+        self.assertEqual(scenario["steps"][1]["name"], "plan")
+        real_repository = s.load_scenario(DEVSIM / "scenarios" / "bugfix-cleanapp-pagination.json")
+        self.assertEqual(real_repository, s.with_read_only_analysis(real_repository))
+
     base = {"name": "n", "steps": [{"say": "hi"}]}
 
     def test_typos_are_rejected_instead_of_silently_checking_nothing(self):

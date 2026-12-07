@@ -76,6 +76,7 @@ describe('background job links', () => {
   it('shows a saved worker completion once in its own conversation without ending a foreground reply', () => {
     const store = useAppStore.getState();
     store.startNewConversation('work');
+    store.setJobs([{ jobId: job, status: 'Completed', attempt: 2 }]);
     store.appendOptimisticUserMessage('正在处理另一项请求');
     send('content', { content: '前台回复' });
 
@@ -85,10 +86,13 @@ describe('background job links', () => {
     const summary = {
       ...outcome,
       noticeType: 'worker_completion_summary',
+      jobId: job,
+      attempt: 2,
       messageId: 'persisted-completion_a',
       content: '修复已完成，测试通过。',
     };
     send('system_message', { ...summary, conversationId: 'other' });
+    send('system_message', { ...summary, attempt: 1, messageId: 'stale-completion_a', conversationId: 'work' });
     expect(useAppStore.getState().messages).toHaveLength(1);
     send('system_message', { ...summary, conversationId: 'work' });
     send('system_message', { ...summary, conversationId: 'work' });

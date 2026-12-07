@@ -71,9 +71,19 @@ public static class ArtifactQualityGate
 
     private static bool MatchesStageCommand(IReadOnlyList<string> projects, string stage, IReadOnlyList<string>? args)
     {
-        if (projects is not [NodeArtifactVerificationCommands.Project])
-            return args is { Count: > 1 } && args[0] == "dotnet" && args[1] == stage;
         if (args is null) return false;
+        if (projects.All(project => PythonArtifactVerificationCommands.ProjectMarkers.Contains(project, StringComparer.Ordinal)))
+        {
+            return stage switch
+            {
+                "restore" => args.SequenceEqual(PythonArtifactVerificationCommands.Restore(), StringComparer.Ordinal),
+                "build" => args.SequenceEqual(PythonArtifactVerificationCommands.Build(), StringComparer.Ordinal),
+                "test" => args.SequenceEqual(PythonArtifactVerificationCommands.Test(), StringComparer.Ordinal),
+                _ => false
+            };
+        }
+        if (projects is not [NodeArtifactVerificationCommands.Project])
+            return args.Count > 1 && args[0] == "dotnet" && args[1] == stage;
         return stage switch
         {
             "restore" => args.SequenceEqual(NodeArtifactVerificationCommands.Restore(), StringComparer.Ordinal),
@@ -101,6 +111,25 @@ public static class NodeArtifactVerificationCommands
     public static string[] Test(bool useNodeTests) => useNodeTests
         ? ["sh", "-c", "node --test --test-reporter=tap -- 'tests/**/*.test.{mjs,cjs}' > " + NodeReport]
         : ["npx", "--no-install", "jest", "--ci", "--json", "--outputFile=" + JestReport];
+}
+
+/// <summary>The Python acceptance commands that a trusted isolated verifier records as evidence.</summary>
+public static class PythonArtifactVerificationCommands
+{
+    public static IReadOnlyList<string> ProjectMarkers { get; } = ["pyproject.toml", "requirements.txt", "setup.py", "setup.cfg"];
+    public const string ResultsDirectory = ".codex-verification-results";
+    public const string JUnitReport = ResultsDirectory + "/junit.xml";
+
+    public static string[] Restore()
+    {
+        const string pip = "/tmp/venv/bin/pip install --no-index --find-links /pip-wheels";
+        return ["sh", "-c", "python -m venv /tmp/venv && " + pip + " pytest && " +
+            "if [ -f requirements.txt ]; then " + pip + " -r requirements.txt; else " + pip + " .; fi"];
+    }
+
+    public static string[] Build() => ["/tmp/venv/bin/python", "-m", "compileall", "-q", "."];
+
+    public static string[] Test() => ["/tmp/venv/bin/python", "-m", "pytest", "-q", "-p", "no:cacheprovider", "--junitxml=" + JUnitReport];
 }
 
 // Persisted receipt hashes depend on the default JSON encoding and manifest property order.

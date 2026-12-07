@@ -119,6 +119,30 @@ python scripts/e2e/devsim nightly --root D:/devsim-results --fixtures-dir D:/fix
 
 ## 测试
 
+### Forge 对照试跑
+
+在独立测试宿主上分别使用默认配置、`Runtime__Forge__CompactPrompt=true` 或 `Runtime__Forge__AdvisoryProgress=true`。
+这两个开关默认关闭。受控中断可临时设置 `Runtime__Forge__RoundLimit`，它只会降低该宿主的 Forge 轮次上限。
+各次运行用 `--experiment`、`--host-commit`、`--model`、`--reasoning-effort` 标注测试条件，公开仓库加 `--repo-commit`。
+生成的夹具会报告其 Git 提交。结果里的 `forge_run` 和 `previous_forge_runs` 记录各次 Forge 尝试的用量与终止原因。
+`approval_to_notification_s` 只在收齐本步骤已完成 Forge 作业的通知后记录。
+
+`bugfix-cleanapp-pagination` 覆盖从根因分析到正式计划审批的路径。该场景须取得带文件授权摘要的正式计划才会提交批准。
+在 macOS arm64 验收 `cleanapp-bug` 时，离线 NuGet 缓存要包含固定版本的
+`Aspire.Dashboard.Sdk.linux-arm64` 和 `Aspire.Hosting.Orchestration.linux-arm64`。宿主核验会还原整个项目集合。
+
+从发布宿主二进制的目录启动三个变体，确保加载该目录的 `appsettings.json` 和正式计划设置。
+对照使用 `bugfix-config`、`bugfix-discounts`、`bugfix-paging`、`bugfix-rounding`、`bugfix-slugs` 和 `bugfix-python-pager`。
+混合语言对照为所有宿主配置相同的 `ArtifactVerification__PythonImage`、`ArtifactVerification__NodeImage`、离线依赖缓存和 `ArtifactAudit__OsvAdvisoryDirectory`。用 `scripts/e2e/prepare-osv-advisories.py` 准备 npm 和 PyPI 快照，并在开跑前确认容器中的 `python` 和 `node` 可用。
+固定两种模型和推理设置。每组跨宿主轮换执行顺序，分开运行时用 `--repeat-start` 对齐重复序号。
+复测使用 `--analyze-before-plan` 时，为夹具加入独立的只读分析轮次，再请求正式计划。所有实验组使用同一路径，对照不会混合两种交互流程。已经运行的结果保留原有流程。
+`python3 scripts/e2e/devsim compare <结果根目录>` 按场景、仓库提交、宿主版本、模型、推理档位和重复序号配对。结果目录有其他试跑数据时，对选定的每种模型传一次 `--model`。
+只有正式验收通过的成对结果进入效率统计，失败样本仍计入通过率。缺少成对数据或用量、通知证据时，报告保留未达标状态。
+`candidate_decisions` 为短提示词和进度提醒分别给出结论。完成配对后，达到试点标准记为 `qualified`，超过允许的性能退化或验收通过数下降记为 `regression`。配对未齐时各组保持 `pending`。单项负优化可保留关闭并跳过该项的组合实验。
+报告同时列出任务完成后缺少产物身份、构建或测试证据的结果、已记录尝试的预算耗尽率，以及预算耗尽后同一作业通过独立验收的比例。轮次数达到上限和运行时以预算耗尽终止分别计数。没有可用分母时显示 `null`。
+
+### 自动化测试
+
 ```bash
 python -I -m unittest discover -s scripts/e2e/devsim/tests -p "test_*.py"
 ```

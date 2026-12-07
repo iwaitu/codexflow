@@ -170,4 +170,26 @@ public sealed class RuntimeVerificationReceiptTests
         Assert.Contains(wire.Evidence, line => line.Contains("隔离工作树已清理", StringComparison.Ordinal));
         Assert.Contains(wire.Evidence, line => line.Contains("离线依赖准备失败", StringComparison.Ordinal));
     }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public void RoundLimit_LeavesPreviouslyApprovedChangesRecoverable(bool retainedApprovedChanges, bool recoveryNeeded)
+    {
+        var result = new QueryRuntimeResult
+        {
+            TerminationReason = QueryTerminationReason.MaxRoundsReached,
+            TotalRounds = 4,
+            TotalToolCalls = 8,
+            ZeroToolCallRounds = 0,
+            EmptyResponseCount = 0,
+            RecoveryCount = 0,
+            MalformedProtocolCount = 0,
+            FinalText = "",
+            TotalDurationMs = 1
+        };
+
+        Assert.Equal(recoveryNeeded, BackgroundJobRunner.ShouldMarkForgeRecoveryNeeded(
+            result, changedFileCount: 0, hasApprovedPersistedChanges: retainedApprovedChanges));
+    }
 }

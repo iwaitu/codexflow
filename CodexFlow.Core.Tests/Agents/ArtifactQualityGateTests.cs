@@ -185,6 +185,28 @@ public sealed class ArtifactQualityGateTests
     }
 
     [Fact]
+    public void PythonVerificationRequiresTheExpectedOfflineStagesAndAudit()
+    {
+        var receipt = Receipt() with { VerificationProjects = ["pyproject.toml", "requirements.txt"] };
+        Assert.False(ArtifactQualityGate.Passes(receipt, "session", "job"));
+        var commands = receipt.Commands.Select(command => command with
+        {
+            Arguments = command.Stage switch
+            {
+                "restore" => PythonArtifactVerificationCommands.Restore(),
+                "build" => PythonArtifactVerificationCommands.Build(),
+                _ => PythonArtifactVerificationCommands.Test()
+            }
+        }).ToArray();
+        var python = receipt with { Commands = commands };
+        Assert.True(ArtifactQualityGate.Passes(python, "session", "job"));
+        Assert.False(ArtifactQualityGate.Passes(python with { VerificationProjects = ["requirements.txt", "App.csproj"] }, "session", "job"));
+        Assert.False(ArtifactQualityGate.Passes(python with { Audit = python.Audit with { State = ArtifactAuditState.Fail } }, "session", "job"));
+        commands[2] = commands[2] with { Arguments = [.. PythonArtifactVerificationCommands.Test(), "--collect-only"] };
+        Assert.False(ArtifactQualityGate.Passes(python, "session", "job"));
+    }
+
+    [Fact]
     public async Task PassingNpmAuditReportsScannerAndSnapshotVersions()
     {
         var ecosystem = new Mock<ILockfileEcosystem>();

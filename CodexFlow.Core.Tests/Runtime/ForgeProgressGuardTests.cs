@@ -73,4 +73,36 @@ public sealed class ForgeProgressGuardTests
     [InlineData(QueryLoopEntryPoint.GatewayMessageProcessor)]
     public void OnlyAForgeWorkerIsExpectedToWrite(QueryLoopEntryPoint entryPoint)
         => Assert.Null(ForgeProgressGuard.Build(entryPoint, ForgeProgressGuard.ForceWriteAfterCalls, "hs_write"));
+
+    [Fact]
+    public void AdvisoryAttempt_RemindsOnceAtEachThresholdWithoutForcingAWrite()
+    {
+        var evidence = new QreV2BackedQueryRuntimeEngine.TurnEvidence(new QueryRuntimeRequest
+        {
+            SessionId = "forge-advisory",
+            InitialMessages = [],
+            EntryPoint = QueryLoopEntryPoint.ForgeWorker,
+            MaxRounds = 30,
+            AdvisoryForgeProgress = true
+        });
+        string[] tools = ["ivilson_read", "hs_write"];
+
+        for (var call = 0; call < ForgeProgressGuard.NudgeAfterCalls; call++)
+        {
+            Assert.Null(evidence.BuildForgeProgress(call, tools));
+            evidence.Record(new ToolExecutionResult("ivilson_read", call.ToString(), "", true));
+        }
+
+        var progress = evidence.BuildForgeProgress(10, tools);
+        Assert.NotNull(progress);
+        Assert.Null(progress.RequiredToolName);
+        Assert.Contains("20 轮", Assert.Single(progress.Messages).Text, StringComparison.Ordinal);
+        Assert.Null(evidence.BuildForgeProgress(11, tools));
+
+        var budget = evidence.BuildForgeProgress(27, tools);
+        Assert.NotNull(budget);
+        Assert.Null(budget.RequiredToolName);
+        Assert.Contains("3 轮", Assert.Single(budget.Messages).Text, StringComparison.Ordinal);
+        Assert.Null(evidence.BuildForgeProgress(28, tools));
+    }
 }

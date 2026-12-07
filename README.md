@@ -263,6 +263,9 @@ Environment variables are useful for scripted standalone launches. Nested .NET s
 | `Local__PreflightMode` | Startup checks: use `Report` to report problems without strict startup rejection, or `Off` to disable preflight. |
 | `Runtime__Forge__SelectTools` | Start each Forge attempt with common and contract-required tools. Discover other authorized tools with `tool_search`. Defaults to `false`. |
 | `Runtime__Forge__OrganizeToolResults` | Let Forge summarize older long command outputs and repeated reads in model requests. `forge_context` can retrieve the original within the same attempt. Defaults to `false`. |
+| `Runtime__Forge__CompactPrompt` | Use the concise Forge system prompt for controlled prompt-size experiments. Defaults to `false`. |
+| `Runtime__Forge__AdvisoryProgress` | Replace forced Forge write nudges with advisory round-budget and verification-receipt reminders. Defaults to `false`. |
+| `Runtime__Forge__RoundLimit` | Optional upper cap on the per-attempt Forge round budget (only lowers the default budget when set to a positive integer). |
 | `CODEXFLOW_DATA_DIR` | Desktop-managed backend data-directory override. |
 | `CODEXFLOW_BACKEND_BIN` | Desktop backend executable or DLL override. |
 

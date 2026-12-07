@@ -51,8 +51,8 @@ export type InspectorTab = 'files' | 'changes' | 'jobs' | 'browser' | 'computer'
 
 type JobActivity = (
   | { kind: 'calling' | 'returned' | 'failed'; toolName: string }
-  | { kind: 'error' }
-) & { observedAt: number; attempt?: number };
+  | { kind: 'error' | 'round' }
+) & { observedAt: number; attempt?: number; budget?: { round: number; total: number } };
 
 export interface ConversationTitleUpdate {
   conversationId: string;
@@ -343,9 +343,28 @@ function reduceSseEvent(
   }
 
   const jobId = typeof evtData.jobId === 'string' ? evtData.jobId : '';
-  const knownAttempt = jobId ? jobCounter(state.jobs.find(job => job.jobId === jobId)?.attempt) : undefined;
+  const knownJob = jobId ? state.jobs.find(job => job.jobId === jobId) : undefined;
+  const knownAttempt = jobCounter(knownJob?.attempt);
   const eventAttempt = jobCounter(evtData.attempt);
-  if (eventAttempt != null && knownAttempt != null && eventAttempt < knownAttempt) return;
+  const knownActivityAttempt = jobId ? get().jobActivity[jobId]?.attempt : undefined;
+  if (eventAttempt != null &&
+      ((knownAttempt != null && eventAttempt < knownAttempt) ||
+       (knownActivityAttempt != null && eventAttempt < knownActivityAttempt))) return;
+  if (jobId && evt.event === 'task_status' && evtData.type === 'forge_round_started') {
+    const round = jobCounter(evtData.round);
+    const total = jobCounter(evtData.roundBudget);
+    if (round == null || total == null || round < 1 || round > total || eventAttempt == null) return;
+    if (knownJob && knownAttempt === eventAttempt && ['Completed', 'Cancelled', 'Failed', 'FailedRecoveryNeeded'].includes(knownJob.status ?? '')) return;
+    const previous = get().jobActivity[jobId];
+    const current = previous?.attempt === eventAttempt ? previous : undefined;
+    if (current?.budget && current.budget.round >= round) return;
+    set({ jobActivity: {
+      ...get().jobActivity,
+      [jobId]: { ...(current ?? { kind: 'round', observedAt: Date.now() }), attempt: eventAttempt, budget: { round, total } },
+    } });
+    if (!knownJob || knownAttempt !== eventAttempt) refreshSessionJobs(get);
+    return;
+  }
   const ownsJob = (id: unknown) => typeof id === 'string' && (
     state.messages.some((message) => message.jobIds?.includes(id)) ||
     ((!state.turnConversationId || state.turnConversationId === state.activeConversationId) &&
@@ -387,7 +406,10 @@ function reduceSseEvent(
       const activity: JobActivity = evt.event === 'error'
         ? { kind: 'error', observedAt }
         : { kind: evt.event === 'tool_call' ? 'calling' : evtData.success === false ? 'failed' : 'returned', toolName, observedAt };
-      set({ jobActivity: { ...current.jobActivity, [jobId]: { ...activity, attempt: eventAttempt ?? knownAttempt } } });
+      const attempt = eventAttempt ?? knownAttempt;
+      const previous = current.jobActivity[jobId];
+      const budget = previous?.attempt === attempt ? previous?.budget : undefined;
+      set({ jobActivity: { ...current.jobActivity, [jobId]: { ...activity, attempt, budget } } });
       if (!Object.hasOwn(current.jobActivity, jobId) &&
           !current.jobs.some((job) => job.jobId === jobId && job.status === 'Running')) {
         refreshSessionJobs(get);

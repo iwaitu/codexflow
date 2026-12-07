@@ -148,6 +148,38 @@ describe('job recovery from its original reply', () => {
     expect(useJobRecoveryActions.getState()[latest.jobId!]).toBeUndefined();
   });
 
+  it('shows the current Forge budget and durable interruption details after a refresh', () => {
+    const running = { ...failedJob, status: 'Running', candidateCommit: null };
+    const store = useAppStore.getState();
+    store.setJobs([running]);
+    render(<BackgroundJobCard jobIds={[running.jobId!]} />);
+    fireEvent.click(within(screen.getByTestId('background-job-card')).getByRole('button', { name: /后台作业/ }));
+
+    act(() => {
+      store.applySseEvent({ event: 'task_status', data: {
+        type: 'forge_round_started', jobId: running.jobId, attempt: 3, round: 6, roundBudget: 8,
+      } });
+      store.applySseEvent({ event: 'task_status', data: {
+        type: 'forge_round_started', jobId: running.jobId, attempt: 2, round: 7, roundBudget: 8,
+      } });
+    });
+    expect(screen.getByText('第 6/8 轮 · 此后剩余 2 轮')).toBeVisible();
+
+    act(() => store.setJobs([{
+      ...running, status: 'FailedRecoveryNeeded', recoveryNeeded: true,
+      forgeRun: {
+        roundBudget: 8, totalRounds: 8, toolCalls: 10, durationMs: 4000, compactPrompt: false,
+        inputTokens: null, cachedInputTokens: null, outputTokens: null,
+        advisoryProgress: true, terminationReason: 'MaxRoundsReached', changedFiles: ['App.cs'],
+        worktreeRetained: true, lastVerification: { kind: 'dotnet_test', outcome: 'failed', exitCode: 1, passed: null, failed: null },
+      },
+    }]));
+    expect(screen.getByText('已用 8/8 轮')).toBeVisible();
+    expect(screen.getByText('最近一次验证 · dotnet_test · 失败')).toBeVisible();
+    expect(screen.getByText('工作树保留的改动 · App.cs')).toBeVisible();
+    expect(screen.queryByText('第 6/8 轮 · 此后剩余 2 轮')).not.toBeInTheDocument();
+  });
+
   it.each([
     ['NodeImageNotConfigured', 'Node 复验镜像'],
     ['DotNetImageNotConfigured', '.NET 复验镜像'],

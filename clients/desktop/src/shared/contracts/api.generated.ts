@@ -5293,6 +5293,7 @@ export type components = {
             candidateCommit?: null | string;
             displayTitle?: null | string;
             failure?: null | components["schemas"]["BackgroundJobFailureDto"];
+            forgeRun?: null | components["schemas"]["ForgeRunDto"];
             jobId?: string;
             jobType?: string;
             latestMessage?: null | string;
@@ -6028,6 +6029,38 @@ export type components = {
             permissionMode: string;
             selfApprovalProtection: boolean;
             tokenDeliveryMode: string;
+        };
+        ForgeRunDto: {
+            advisoryProgress: boolean;
+            /** Format: int32 */
+            cachedInputTokens: null | number | string;
+            changedFiles: string[];
+            compactPrompt: boolean;
+            /** Format: int64 */
+            durationMs: number | string;
+            /** Format: int32 */
+            inputTokens: null | number | string;
+            lastVerification: null | components["schemas"]["ForgeRunVerificationDto"];
+            /** Format: int32 */
+            outputTokens: null | number | string;
+            /** Format: int32 */
+            roundBudget: number | string;
+            terminationReason: string;
+            /** Format: int32 */
+            toolCalls: number | string;
+            /** Format: int32 */
+            totalRounds: number | string;
+            worktreeRetained: boolean;
+        };
+        ForgeRunVerificationDto: {
+            /** Format: int32 */
+            exitCode: null | number | string;
+            /** Format: int32 */
+            failed: null | number | string;
+            kind: string;
+            outcome: string;
+            /** Format: int32 */
+            passed: null | number | string;
         };
         GatewayChannelToolOutputSnapshot: {
             commandTaskId: string;

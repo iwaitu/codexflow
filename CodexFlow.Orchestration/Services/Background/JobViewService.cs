@@ -8,6 +8,7 @@ using CodexFlow.Core.Gateway;
 using CodexFlow.Core.Models.Jobs;
 using CodexFlow.Core.Protocols;
 using CodexFlow.Core.Workers;
+using CodexFlow.Orchestration.Persistence;
 using Microsoft.Extensions.DependencyInjection;
 using Newtonsoft.Json.Linq;
 
@@ -196,9 +197,13 @@ namespace CodexFlow.Services.Background
                 var firstBreak = title.IndexOfAny(['\r', '\n']);
                 view.DisplayTitle = BoundedDisplayText(firstBreak < 0 ? title : title[..firstBreak], 96);
             }
+            var result = WorkerProjectionHelpers.ParseJson(job.ResultPayloadJson);
+            if (workerType == WorkerType.Forge && IsTerminalStatus(view.Status) && IsTerminalStatus(job.Status))
+            {
+                view.ForgeRun = ReadForgeRun(result);
+            }
             if (view.Status == "Completed" && job.Status == "Completed")
             {
-                var result = WorkerProjectionHelpers.ParseJson(job.ResultPayloadJson);
                 // Verify's raw result is a structured report with command evidence; the runner projects its conclusion separately.
                 var conclusion = workerType == WorkerType.Verify
                     ? TextValue(result?["verificationSummary"]) ?? TextValue(result?["summary"])
@@ -229,6 +234,39 @@ namespace CodexFlow.Services.Background
 
         private static string? TextValue(JToken? value) =>
             value is JValue { Value: string text } && !string.IsNullOrWhiteSpace(text) ? text.Trim() : null;
+
+        internal static JObject? ReadPreviousForgeRun(JObject? result, int attempt) =>
+            result?["roundBudget"] is null ? null : OrchestrationPayloadJson.Object(
+                ("attempt", attempt), ("roundBudget", result["roundBudget"]),
+                ("totalRounds", result["totalRounds"]), ("toolCalls", result["totalToolCalls"]),
+                ("durationMs", result["durationMs"]), ("inputTokens", result["inputTokens"]),
+                ("cachedInputTokens", result["cachedInputTokens"]), ("outputTokens", result["outputTokens"]),
+                ("compactPrompt", result["compactPrompt"]), ("advisoryProgress", result["advisoryProgress"]),
+                ("terminationReason", result["terminationReason"]));
+
+        private static ForgeRunDto? ReadForgeRun(JObject? result)
+        {
+            if (result?["roundBudget"]?.Value<int?>() is not > 0 ||
+                TextValue(result["terminationReason"]) is not { } terminationReason)
+            {
+                return null;
+            }
+
+            var verification = result["lastVerification"] as JObject;
+            var lastVerification = TextValue(verification?["kind"]) is { } kind &&
+                TextValue(verification?["outcome"]) is { } outcome
+                ? new ForgeRunVerificationDto(kind, outcome, verification?["exitCode"]?.Value<int?>(),
+                    verification?["passed"]?.Value<int?>(), verification?["failed"]?.Value<int?>())
+                : null;
+            var changedFiles = (result["changedFiles"] as JArray)?.Values<string>()
+                .OfType<string>().Select(path => BoundedDisplayText(path, 200)).OfType<string>().Take(20).ToArray() ?? [];
+            return new ForgeRunDto(
+                result["roundBudget"]!.Value<int>(), result["totalRounds"]?.Value<int?>() ?? 0,
+                result["totalToolCalls"]?.Value<int?>() ?? 0, result["durationMs"]?.Value<long?>() ?? 0,
+                result["inputTokens"]?.Value<int?>(), result["cachedInputTokens"]?.Value<int?>(), result["outputTokens"]?.Value<int?>(),
+                result["compactPrompt"]?.Value<bool?>() ?? false, result["advisoryProgress"]?.Value<bool?>() ?? false,
+                terminationReason, changedFiles, result["worktreeRetained"]?.Value<bool?>() ?? false, lastVerification);
+        }
 
         internal static string? BoundedDisplayText(string? text, int limit)
         {

@@ -1270,12 +1270,7 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
         _logger.LogInformation("[Processor] 任务完成事件: TaskId={TaskId}, Session={SessionId}",
             message.TaskId, message.SessionId);
 
-        if (message.Meta.OutcomeAttempt is { } attempt && message.Meta.JobId is { } jobId)
-        {
-            var current = await _jobStore.FindAsync(jobId, ct).ConfigureAwait(false);
-            if (current is null || current.SessionId != message.SessionId || current.TaskId != message.TaskId ||
-                current.Attempt != attempt || current.Status != BackgroundJobStatus.Completed) return;
-        }
+        if (!await IsCurrentCompletedAttemptAsync(message, ct).ConfigureAwait(false)) return;
 
         // 1. 推送任务状态事件
         await emit(new GatewaySseEvent
@@ -1310,9 +1305,7 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
         // 4. 构造 system prompt，让 AI 依据标准 worker envelope 汇报结果并决定下一步
         _toolRegistryBootstrapper.EnsureRegistered(_toolRegistry);
         var gatewayTools = BuildGatewayTools(message, session, emit);
-        var continuationPrompt = message.Meta.SingleTaskOnly
-            ? $"请汇报 {message.TaskId} 本次单任务重试的宿主结果。用户要求完成后停下，后续任务等待新的指令。"
-            : BuildTaskCompletionPrompt(message, nextTaskId, nextTaskTitle, gatewayTools);
+        var continuationPrompt = BuildTaskCompletionPrompt(message, nextTaskId, nextTaskTitle, gatewayTools);
 
         var messages = new List<ChatMessage>
         {
@@ -1342,6 +1335,9 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
             ct,
             requiredGatewayToolOverride: null, toolsEnabled: !message.Meta.SingleTaskOnly);
 
+        // A retry may start while the completion summary is being generated.
+        if (!await IsCurrentCompletedAttemptAsync(message, ct).ConfigureAwait(false)) return;
+
         // Publish the stored summary separately from the worker card and any foreground turn.
         var boundary = BuildTaskCompletionBoundary(message);
         var savedId = await _chatService.AddWorkerCompletionAsync(message.UserId, conversationId!, answer, boundary);
@@ -1355,6 +1351,9 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
                     ["noticeType"] = "worker_completion_summary",
                     ["messageId"] = (savedId ?? message.MessageId) + "_a",
                     ["conversationId"] = conversationId,
+                    ["jobId"] = message.Meta.JobId,
+                    ["attempt"] = message.Meta.OutcomeAttempt,
+                    ["completedAtUtc"] = DateTimeOffset.UtcNow.ToString("O"),
                     ["content"] = answer
                 }
             });
@@ -1368,6 +1367,15 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
                 SessionTurnWrite.Assistant(answer)).ConfigureAwait(false);
         }
 
+    }
+
+    private async Task<bool> IsCurrentCompletedAttemptAsync(GatewayMessage message, CancellationToken ct)
+    {
+        if (message.Meta.OutcomeAttempt is not { } attempt || message.Meta.JobId is not { } jobId) return true;
+
+        var current = await _jobStore.FindAsync(jobId, ct).ConfigureAwait(false);
+        return current is not null && current.SessionId == message.SessionId && current.TaskId == message.TaskId &&
+            current.Attempt == attempt && current.Status == BackgroundJobStatus.Completed;
     }
 
     // ═══════════════════════════════════════════════════════════════════
@@ -5220,7 +5228,14 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
 请按以下规则响应：
 1. 简洁地向用户汇报任务执行结果（成功的关键改动点）
 2. 优先依据 XML envelope 中的 `summary`、`result`、`usage` 字段理解真实结果，不要只复述占位语
-3. 不要因为本通知自动调用 `start_next_task`；服务端后台调度器会在 worker 成功完成后自动推进下一个待执行任务。";
+3. 如需提及执行次数，以当前系统通知中的次数为准。会话历史中的尝试只作为回顾。
+4. 工作结果、工作者自行验证和宿主独立验收各用对应的回执。只有宿主的独立验收回执能说明产物已通过独立验收。
+5. 不要因为本通知自动调用 `start_next_task`；服务端后台调度器会在 worker 成功完成后自动推进下一个待执行任务。";
+
+        if (message.Meta.SingleTaskOnly)
+        {
+            return prompt + $"\n\n本次仅执行任务 {message.TaskId}。请汇报本次宿主结果，后续任务等待新的指令。";
+        }
 
         if (!string.IsNullOrEmpty(nextTaskId))
         {
@@ -5236,7 +5251,7 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
         {
             prompt += @"
 
-当前计划中已没有更多待执行任务。请告诉用户所有任务已完成，并提供整体完成摘要。";
+当前计划中没有更多待派发任务。请汇报本次工作结果和整体进度，以宿主验收结果为准。";
         }
 
         return AppendGatewayToolCatalog(prompt, gatewayTools);
@@ -5678,7 +5693,7 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
         if (message.Meta.JobId is not { } jobId || message.Meta.OutcomeAttempt is not { } attempt) return string.Empty;
         var id = WorkerA2a.TaskId(jobId, attempt);
         var reference = attempt == 0 ? string.Empty : $"，上一尝试 {WorkerA2a.TaskId(jobId, attempt - 1)}";
-        return $"本地 A2A Task {id}，contextId {message.SessionId}{reference}。正文使用任务名与运行次数。";
+        return $"当前是第 {attempt + 1} 次运行。本地 A2A Task {id}，contextId {message.SessionId}{reference}。正文使用任务名。";
     }
 
     private static string RetryDescription(GatewayMessage message) => message.Meta.ManualRetryCount is { } used

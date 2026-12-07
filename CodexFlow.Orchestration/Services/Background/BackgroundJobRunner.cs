@@ -828,7 +828,8 @@ namespace CodexFlow.Services.Background
                     ("retryAvailableAtUtc", retryAvailableAtUtc),
                     ("retryDelaySeconds", (int)retryDelay.TotalSeconds),
                     ("attempt", nextAttempt),
-                    ("maxAttempts", MaxTransientWorkerRetryAttempts))
+                    ("maxAttempts", MaxTransientWorkerRetryAttempts),
+                    ("previousForgeRun", JobViewService.ReadPreviousForgeRun(resultObj, nextAttempt - 1)))
             };
 
             if (!await persistence.TryCommitAsync(job, checkpoint, entry, ct).ConfigureAwait(false))
@@ -1039,7 +1040,8 @@ namespace CodexFlow.Services.Background
             BackgroundJob job,
             JobCheckpoint? latestCheckpoint,
             bool suppressNotifications,
-            CancellationToken ct)
+            CancellationToken ct,
+            JObject? attemptResult = null)
         {
             if (!string.Equals(job.JobType, WorkerJobTypes.ToJobType(WorkerType.Forge), StringComparison.Ordinal))
             {
@@ -1067,7 +1069,8 @@ namespace CodexFlow.Services.Background
                     job.Attempt,
                     hasTransientRetryMetadata,
                     lastCommitHash,
-                    lastChangedFilePaths))
+                    lastChangedFilePaths,
+                    attemptResult ?? TryParsePayload(job.ResultPayloadJson)))
             {
                 return false;
             }
@@ -1394,7 +1397,7 @@ namespace CodexFlow.Services.Background
                 return true;
             }
 
-            if (HasFinalizableCommittedForgeRetryPayload(updatedPayload, job.Attempt))
+            if (HasFinalizableCommittedForgeRetryPayload(updatedPayload, job.Attempt, resultObj))
             {
                 job.PayloadJson = updatedPayload!.ToString(Formatting.None);
                 if (await TryFinalizeCommittedForgeRetryBeforeStartAsync(
@@ -1402,7 +1405,8 @@ namespace CodexFlow.Services.Background
                         job,
                         latestCheckpoint,
                         suppressNotifications,
-                        ct).ConfigureAwait(false))
+                        ct,
+                        resultObj).ConfigureAwait(false))
                 {
                     return true;
                 }
@@ -1413,7 +1417,8 @@ namespace CodexFlow.Services.Background
                     job,
                     latestCheckpoint,
                     suppressNotifications,
-                    ct).ConfigureAwait(false))
+                    ct,
+                    resultObj).ConfigureAwait(false))
             {
                 return true;
             }
@@ -1817,7 +1822,7 @@ namespace CodexFlow.Services.Background
                 };
 
                 var loggingSink = new LoggingQueryRuntimeEventSink(_logger);
-                var sink = CreateRuntimeEventSink(sp, sessionId, job.JobId, job.TaskId, _logger, loggingSink);
+                var sink = CreateRuntimeEventSink(sp, sessionId, job.JobId, job.TaskId, job.Attempt, _logger, loggingSink);
                 var result = await engine.ExecuteAsync(request, sink, ct).ConfigureAwait(false);
                 await RecordTokenUsageAsync(sp, userId, result.TotalPromptTokens, result.TotalCompletionTokens, result.TotalCachedPromptTokens).ConfigureAwait(false);
 
@@ -1975,7 +1980,7 @@ namespace CodexFlow.Services.Background
                 };
 
                 var loggingSink = new LoggingQueryRuntimeEventSink(_logger);
-                var sink = CreateRuntimeEventSink(sp, sessionId, job.JobId, job.TaskId, _logger, loggingSink);
+                var sink = CreateRuntimeEventSink(sp, sessionId, job.JobId, job.TaskId, job.Attempt, _logger, loggingSink);
                 var trustedExecution = CodexFlow.Core.Execution.TrustedExecutionContextFactory.ForJob(
                     userId, sessionId, job.JobId, job.TaskId, job.Attempt,
                     Path.GetFullPath(workspacePath), baseCommit: null, taskScope: null,
@@ -2219,7 +2224,8 @@ namespace CodexFlow.Services.Background
                         job.Attempt,
                         hasTransientRetryMetadata,
                         lastCommitHash,
-                        lastChangedFilePaths))
+                        lastChangedFilePaths,
+                        priorResultPayload))
                 {
                     serviceDiagnostics["finalizedUsingRetriedCommittedChanges"] = true;
                     serviceDiagnostics["retryAttempt"] = job.Attempt;
@@ -2289,6 +2295,10 @@ namespace CodexFlow.Services.Background
                 var workerDefinitions = ResolveRequiredService<IWorkerDefinitionRegistry>(sp, serviceDiagnostics);
                 var gitService = ResolveRequiredService<IGitService>(sp, serviceDiagnostics);
                 var configuration = TryResolveOptionalService<IConfiguration>(sp, serviceDiagnostics);
+                if (configuration?.GetValue<int?>("Runtime:Forge:RoundLimit") is > 0 and var roundLimit)
+                {
+                    maxRounds = Math.Min(maxRounds, roundLimit);
+                }
                 _ = TryResolveOptionalService<IChatClient>(sp, serviceDiagnostics);
 
                 var bootstrapper = TryResolveOptionalService<ToolRegistryBootstrapper>(sp, serviceDiagnostics);
@@ -2562,9 +2572,15 @@ namespace CodexFlow.Services.Background
                         .ToList();
                     var executionBackend = sp.GetService<Microsoft.Extensions.Options.IOptionsMonitor<CodexFlow.Core.Execution.ExecutionOptions>>()?.CurrentValue.Backend
                         ?? CodexFlow.Core.Execution.ExecutionBackend.Local;
-                    var rawSystemPrompt = CodexFlow.Core.Constants.CodexPrompts.ApplyExecutionBackendEnvironment(
-                        workerDefinition.BuildSystemPrompt(workerSession),
-                        executionBackend);
+                    var compactForgePrompt = BooleanConfiguration.Read(configuration, "Runtime:Forge:CompactPrompt", defaultValue: false);
+                    var advisoryForgeProgress = BooleanConfiguration.Read(configuration, "Runtime:Forge:AdvisoryProgress", defaultValue: false);
+                    var rawSystemPrompt = compactForgePrompt
+                        ? CodexFlow.Core.Constants.CodexPrompts.GetCompactForgePrompt(
+                            workerSession,
+                            sp.GetService<Microsoft.Extensions.Options.IOptions<CodexFlow.Core.Hashline.Models.HashlineOptions>>()?.Value,
+                            executionBackend)
+                        : CodexFlow.Core.Constants.CodexPrompts.ApplyExecutionBackendEnvironment(
+                            workerDefinition.BuildSystemPrompt(workerSession), executionBackend);
                     var systemPrompt = ToolCatalogPromptComposer.AppendRuntimeToolGuidance(
                         rawSystemPrompt,
                         availableCodexTools,
@@ -2572,6 +2588,8 @@ namespace CodexFlow.Services.Background
                     serviceDiagnostics["availableToolCount"] = availableTools.Count;
                     serviceDiagnostics["availableToolNames"] = availableTools.Select(t => t.Name).ToArray();
                     serviceDiagnostics["frozenToolCount"] = frozenToolCatalog.Count;
+                    serviceDiagnostics["compactForgePrompt"] = compactForgePrompt;
+                    serviceDiagnostics["advisoryForgeProgress"] = advisoryForgeProgress;
 
                     var baseHead = await gitService.GetHeadHashAsync(activeWorkspacePath).ConfigureAwait(false) ?? "HEAD";
                     serviceDiagnostics["baseHead"] = baseHead;
@@ -2637,6 +2655,7 @@ namespace CodexFlow.Services.Background
                     {
                         SessionId = session.Id,
                         EntryPoint = WorkerJobTypes.ToEntryPoint(WorkerType.Forge),
+                        AdvisoryForgeProgress = advisoryForgeProgress,
                         InitialMessages =
                         [
                             new ChatMessage(
@@ -2674,7 +2693,7 @@ namespace CodexFlow.Services.Background
                     };
 
                     var loggingSink = new LoggingQueryRuntimeEventSink(_logger);
-                    var sink = CreateRuntimeEventSink(sp, sessionId, job.JobId, job.TaskId, _logger, loggingSink);
+                    var sink = CreateRuntimeEventSink(sp, sessionId, job.JobId, job.TaskId, job.Attempt, _logger, loggingSink);
                     var trustedExecution = CodexFlow.Core.Execution.TrustedExecutionContextFactory.ForJob(
                         userId, sessionId, job.JobId, job.TaskId, job.Attempt,
                         Path.GetFullPath(activeWorkspacePath),
@@ -2691,6 +2710,10 @@ namespace CodexFlow.Services.Background
                     await RecordTokenUsageAsync(sp, userId, result.TotalPromptTokens, result.TotalCompletionTokens, result.TotalCachedPromptTokens).ConfigureAwait(false);
                     serviceDiagnostics["runtimeEventCount"] = loggingSink.EventCount;
                     serviceDiagnostics["runtimeEventTypes"] = loggingSink.EventTypes.ToArray();
+                    var lastVerification = result.VerificationReceipts.LastOrDefault();
+                    var verification = lastVerification is null ? null : OrchestrationPayloadJson.Object(
+                        ("kind", lastVerification.Kind), ("outcome", lastVerification.Outcome),
+                        ("exitCode", lastVerification.ExitCode), ("passed", lastVerification.Passed), ("failed", lastVerification.Failed));
 
                     IReadOnlyList<GitFileChange> changedFiles = await gitService
                         .GetWorkingTreeChangedFilesAsync(activeWorkspacePath, baseHead)
@@ -2773,6 +2796,13 @@ namespace CodexFlow.Services.Background
                                 ("durationMs", started.ElapsedMilliseconds),
                                 ("totalRounds", result.TotalRounds),
                                 ("totalToolCalls", result.TotalToolCalls),
+                                ("roundBudget", maxRounds),
+                                ("inputTokens", result.TotalPromptTokens),
+                                ("cachedInputTokens", result.TotalCachedPromptTokens),
+                                ("outputTokens", result.TotalCompletionTokens),
+                                ("compactPrompt", compactForgePrompt),
+                                ("advisoryProgress", advisoryForgeProgress),
+                                ("lastVerification", verification),
                                 ("terminationReason", result.TerminationReason.ToString()),
                                 ("detailCode", result.TerminalDetailCode),
                                 ("worktreePath", usingShadowWorktree ? activeWorkspacePath : null),
@@ -2861,7 +2891,8 @@ namespace CodexFlow.Services.Background
                         payload.Remove("shadowWorktreePath");
                     }
 
-                    if (!commitFailed && ShouldMarkForgeRecoveryNeeded(result, changedFiles.Count))
+                    if (!commitFailed && ShouldMarkForgeRecoveryNeeded(result, changedFiles.Count,
+                            hasApprovedPersistedChanges: structuredScope && effectiveChangedFilePaths.Length > 0))
                     {
                         var recoveryReason = ResolveRecoveryReason(result);
                         _logger.LogWarning(
@@ -2891,6 +2922,13 @@ namespace CodexFlow.Services.Background
                                 ["worktreePath"] = usingShadowWorktree ? activeWorkspacePath : null,
                                 ["workspacePath"] = activeWorkspacePath,
                                 ["changedFiles"] = OrchestrationPayloadJson.Array(effectiveChangedFilePaths),
+                                ["roundBudget"] = maxRounds,
+                                ["inputTokens"] = result.TotalPromptTokens,
+                                ["cachedInputTokens"] = result.TotalCachedPromptTokens,
+                                ["outputTokens"] = result.TotalCompletionTokens,
+                                ["compactPrompt"] = compactForgePrompt,
+                                ["advisoryProgress"] = advisoryForgeProgress,
+                                ["lastVerification"] = verification,
                                 ["commitHash"] = effectiveCommitHash,
                                 ["worktreeRetained"] = usingShadowWorktree,
                                 ["failureContext"] = ForgeFailureContext.FromAttempt(job.Attempt, result, changedFiles.Count, usingShadowWorktree, usingShadowWorktree),
@@ -2921,10 +2959,12 @@ namespace CodexFlow.Services.Background
                         serviceDiagnostics["verifiedNoChange"] = true;
                     }
 
-                    // The write contract is met by the name of a tool, so a notes file next to an unchanged project used to count as the work. The
-                    // real change set decides: only newly created documentation files (unless the task names them) is no change to the project.
+                    // A resumed worker may just verify its retained commit. Assess the full approved diff since the task began.
+                    var taskChanges = success && structuredScope && artifactBaseCommit != baseHead
+                        ? await gitService.GetWorkingTreeChangedFilesAsync(activeWorkspacePath, artifactBaseCommit).ConfigureAwait(false)
+                        : changedFiles;
                     var noRelevantChange = success && !verifiedNoChange && !usedPriorCommittedChanges &&
-                        !ForgeChangeRelevance.HasRelevantChange(changedFiles, taskFileScope?.AllowedFiles);
+                        !ForgeChangeRelevance.HasRelevantChange(taskChanges, taskFileScope?.AllowedFiles);
                     if (noRelevantChange)
                     {
                         success = false;
@@ -2986,7 +3026,7 @@ namespace CodexFlow.Services.Background
                     if (noRelevantChange)
                     {
                         summary = "ForgeWorker 只留下了说明类文件，没有对项目文件的改动：" +
-                                  string.Join(", ", ForgeChangeRelevance.NoteOnlyPaths(changedFiles).Take(8)) +
+                                  string.Join(", ", ForgeChangeRelevance.NoteOnlyPaths(taskChanges).Take(8)) +
                                   "。任务要求的修改没有写入项目。";
                     }
 
@@ -3059,6 +3099,13 @@ namespace CodexFlow.Services.Background
                         ("totalRounds", result.TotalRounds),
                         ("totalToolCalls", result.TotalToolCalls),
                         ("writeToolCalls", result.WriteToolCalls),
+                        ("roundBudget", maxRounds),
+                        ("inputTokens", result.TotalPromptTokens),
+                        ("cachedInputTokens", result.TotalCachedPromptTokens),
+                        ("outputTokens", result.TotalCompletionTokens),
+                        ("compactPrompt", compactForgePrompt),
+                        ("advisoryProgress", advisoryForgeProgress),
+                        ("lastVerification", verification),
                         ("terminationReason", result.TerminationReason.ToString()),
                         ("detailCode", commitFailed ? "artifact_commit_failed" :
                             artifactIncomplete ? "artifact_manifest_incomplete" : ForgeDetailCode.Resolve(
@@ -3435,16 +3482,21 @@ namespace CodexFlow.Services.Background
             return !string.IsNullOrWhiteSpace(priorCommitHash);
         }
 
-        private static bool CanFinalizeRetriedForgeArtifacts(
+        internal static bool CanFinalizeRetriedForgeArtifacts(
             int attempt,
             bool hasTransientRetryMetadata,
             string? lastCommitHash,
-            IReadOnlyCollection<string> lastChangedFilePaths)
+            IReadOnlyCollection<string> lastChangedFilePaths,
+            JObject? attemptResult)
+            // An interrupted or failed attempt may commit its changes so the next worker can resume them.
+            // Matching the committed files proves their identity, but does not finish the task.
             => (attempt > 0 || hasTransientRetryMetadata)
                 && !string.IsNullOrWhiteSpace(lastCommitHash)
-                && lastChangedFilePaths.Count > 0;
+                && lastChangedFilePaths.Count > 0
+                && attemptResult?["success"]?.Value<bool?>() != false
+                && attemptResult?["recoveryNeeded"]?.Value<bool?>() != true;
 
-        private static bool HasFinalizableCommittedForgeRetryPayload(JObject? payload, int attempt)
+        private static bool HasFinalizableCommittedForgeRetryPayload(JObject? payload, int attempt, JObject? attemptResult)
         {
             if (payload == null)
             {
@@ -3466,7 +3518,8 @@ namespace CodexFlow.Services.Background
                 attempt,
                 hasTransientRetryMetadata,
                 lastCommitHash,
-                lastChangedFilePaths);
+                lastChangedFilePaths,
+                attemptResult);
         }
 
         /// <summary>
@@ -3483,7 +3536,8 @@ namespace CodexFlow.Services.Background
         private static bool ShouldMarkRecoveryNeeded(QueryRuntimeResult result)
             => result.TerminationReason == QueryTerminationReason.RecoveryExhausted;
 
-        private static bool ShouldMarkForgeRecoveryNeeded(QueryRuntimeResult result, int changedFileCount)
+        internal static bool ShouldMarkForgeRecoveryNeeded(
+            QueryRuntimeResult result, int changedFileCount, bool hasApprovedPersistedChanges)
         {
             if (ShouldMarkRecoveryNeeded(result))
             {
@@ -3495,7 +3549,7 @@ namespace CodexFlow.Services.Background
                 return true;
             }
 
-            if (changedFileCount <= 0)
+            if (changedFileCount <= 0 && !hasApprovedPersistedChanges)
             {
                 return false;
             }
@@ -4062,6 +4116,7 @@ namespace CodexFlow.Services.Background
             string sessionId,
             string jobId,
             string? taskId,
+            int attempt,
             ILogger logger,
             LoggingQueryRuntimeEventSink loggingSink)
         {
@@ -4079,7 +4134,7 @@ namespace CodexFlow.Services.Background
 
             return new CompositeQueryRuntimeEventSink(
                 loggingSink,
-                new BackgroundGatewayRuntimeEventSink(gateway, hubContext, sessionId, jobId, taskId, logger));
+                new BackgroundGatewayRuntimeEventSink(gateway, hubContext, sessionId, jobId, taskId, attempt, logger));
         }
 
         private sealed class LoggingQueryRuntimeEventSink(ILogger logger) : IQueryRuntimeEventSink
@@ -4110,6 +4165,7 @@ namespace CodexFlow.Services.Background
             string sessionId,
             string jobId,
             string? taskId,
+            int attempt,
             ILogger logger) : IQueryRuntimeEventSink
         {
             public bool IsEnabled(QueryRuntimeEventType eventType)
@@ -4118,6 +4174,7 @@ namespace CodexFlow.Services.Background
                         or QueryRuntimeEventType.ToolExecutionCompleted
                         or QueryRuntimeEventType.SystemNotice
                         or QueryRuntimeEventType.Error
+                        or QueryRuntimeEventType.RoundStarted
                         or QueryRuntimeEventType.RoundCompleted
                         or QueryRuntimeEventType.RecoveryTriggered;
 
@@ -4134,7 +4191,8 @@ namespace CodexFlow.Services.Background
                             ["name"] = e.ToolName,
                             ["callId"] = e.CallId,
                             ["jobId"] = jobId,
-                            ["taskId"] = taskId
+                            ["taskId"] = taskId,
+                            ["attempt"] = attempt
                         }
                     },
                     ToolExecutionCompletedEvent e => new GatewaySseEvent
@@ -4144,10 +4202,25 @@ namespace CodexFlow.Services.Background
                         {
                             ["type"] = "tool_result",
                             ["name"] = e.ToolName,
+                            ["callId"] = e.CallId,
                             ["success"] = e.Success,
                             ["result"] = e.Result,
                             ["jobId"] = jobId,
-                            ["taskId"] = taskId
+                            ["taskId"] = taskId,
+                            ["attempt"] = attempt
+                        }
+                    },
+                    RoundStartedEvent e when e.EntryPoint == QueryLoopEntryPoint.ForgeWorker => new GatewaySseEvent
+                    {
+                        Type = GatewaySseEventType.TaskStatus,
+                        Payload = new Dictionary<string, object?>
+                        {
+                            ["type"] = "forge_round_started",
+                            ["jobId"] = jobId,
+                            ["taskId"] = taskId,
+                            ["attempt"] = attempt,
+                            ["round"] = e.Round + 1,
+                            ["roundBudget"] = e.MaxRounds
                         }
                     },
                     SystemNoticeEvent e => new GatewaySseEvent
@@ -4159,7 +4232,8 @@ namespace CodexFlow.Services.Background
                             ["noticeType"] = e.NoticeType,
                             ["content"] = e.Content,
                             ["jobId"] = jobId,
-                            ["taskId"] = taskId
+                            ["taskId"] = taskId,
+                            ["attempt"] = attempt
                         }
                     },
                     ErrorEvent e => new GatewaySseEvent
@@ -4170,7 +4244,8 @@ namespace CodexFlow.Services.Background
                             ["error"] = e.ErrorType,
                             ["message"] = e.Message,
                             ["jobId"] = jobId,
-                            ["taskId"] = taskId
+                            ["taskId"] = taskId,
+                            ["attempt"] = attempt
                         }
                     },
                     _ => null

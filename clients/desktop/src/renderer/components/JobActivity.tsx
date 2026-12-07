@@ -24,6 +24,7 @@ const ACTIVITY_LABELS = {
   returned: 'jobs.activityReturned',
   failed: 'jobs.activityFailed',
   error: 'jobs.activityError',
+  round: 'jobs.activityStarting',
 } satisfies Record<string, I18nKey>;
 
 export function JobActivity({ jobId, announce = false }: { jobId: string; announce?: boolean }) {
@@ -39,8 +40,15 @@ export function JobActivity({ jobId, announce = false }: { jobId: string; announ
          aria-atomic={announce ? true : undefined}>
       <Loader2 aria-hidden="true" className="mt-0.5 h-3 w-3 shrink-0 text-indigo-400 motion-safe:animate-spin" />
       <span className="min-w-0 break-words">
-        {label}
-        {activity && (
+        {activity?.budget && (
+          <span className="mr-2 tabular-nums text-slate-400">
+            {t('jobs.roundBudget', {
+              round: activity.budget.round, total: activity.budget.total, left: activity.budget.total - activity.budget.round,
+            })}
+          </span>
+        )}
+        {activity?.kind !== 'round' && label}
+        {activity && activity.kind !== 'round' && (
           <time className="ml-2 text-slate-400" dateTime={new Date(activity.observedAt).toISOString()}>
             {new Date(activity.observedAt).toLocaleTimeString()}
           </time>

@@ -96,6 +96,10 @@ public sealed class DefaultWorkerDefinitionRegistry : IWorkerDefinitionRegistry
         "lsp_workspace_symbols"
     ];
 
+    internal static bool IsReadOnlyWorkspaceTool(string name) =>
+        string.Equals(name, "hs_read", StringComparison.OrdinalIgnoreCase) ||
+        ReadOnlyWorkspaceTools.Contains(name, StringComparer.OrdinalIgnoreCase);
+
     private static readonly string[] ForgeWorkspaceTools =
     [
         "search_file_index",

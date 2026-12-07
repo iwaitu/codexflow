@@ -29,7 +29,6 @@ public class GuardrailTargetPathAndResultMarkerTests
     [Theory]
     [InlineData("write_file")]
     [InlineData("edit_file")]
-    [InlineData("apply_patch")]
     [InlineData("delete_file")]
     public void OtherTools_IgnoreDecoyFilePath_AndKeepExistingPrecedence(string tool)
     {

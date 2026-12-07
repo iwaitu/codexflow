@@ -160,6 +160,11 @@ export interface SseTaskStatusPayload {
   callId?: string | null;
   success?: boolean | null;
   result?: string | null;
+  jobId?: string | null;
+  taskId?: string | null;
+  attempt?: number;
+  round?: number;
+  roundBudget?: number;
   [key: string]: unknown;
 }
 
@@ -179,6 +184,9 @@ export interface SseSystemMessagePayload {
   noticeType?: string | null;
   content: string;
   text?: string | null;
+  jobId?: string | null;
+  attempt?: number | null;
+  completedAtUtc?: string | null;
   [key: string]: unknown;
 }
 

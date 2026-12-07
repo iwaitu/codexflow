@@ -7228,6 +7228,16 @@
               }
             ]
           },
+          "forgeRun": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ForgeRunDto"
+              }
+            ]
+          },
           "failure": {
             "oneOf": [
               {
@@ -10181,6 +10191,158 @@
           },
           "tokenDeliveryMode": {
             "type": "string"
+          }
+        }
+      },
+      "ForgeRunDto": {
+        "required": [
+          "roundBudget",
+          "totalRounds",
+          "toolCalls",
+          "durationMs",
+          "inputTokens",
+          "cachedInputTokens",
+          "outputTokens",
+          "compactPrompt",
+          "advisoryProgress",
+          "terminationReason",
+          "changedFiles",
+          "worktreeRetained",
+          "lastVerification"
+        ],
+        "type": "object",
+        "properties": {
+          "roundBudget": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "totalRounds": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "toolCalls": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "durationMs": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "integer",
+              "string"
+            ],
+            "format": "int64"
+          },
+          "inputTokens": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "cachedInputTokens": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "outputTokens": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "compactPrompt": {
+            "type": "boolean"
+          },
+          "advisoryProgress": {
+            "type": "boolean"
+          },
+          "terminationReason": {
+            "type": "string"
+          },
+          "changedFiles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "worktreeRetained": {
+            "type": "boolean"
+          },
+          "lastVerification": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/ForgeRunVerificationDto"
+              }
+            ]
+          }
+        }
+      },
+      "ForgeRunVerificationDto": {
+        "required": [
+          "kind",
+          "outcome",
+          "exitCode",
+          "passed",
+          "failed"
+        ],
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "exitCode": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "passed": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
+          },
+          "failed": {
+            "pattern": "^-?(?:0|[1-9]\\d*)$",
+            "type": [
+              "null",
+              "integer",
+              "string"
+            ],
+            "format": "int32"
           }
         }
       },

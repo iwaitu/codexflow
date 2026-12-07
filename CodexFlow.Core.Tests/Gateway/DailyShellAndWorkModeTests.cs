@@ -7,6 +7,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using CodexFlow.Application.Jobs;
 using CodexFlow.Controllers;
 using CodexFlow.Core.Abstractions;
 using CodexFlow.Core.Agents.Tools;
@@ -14,6 +15,7 @@ using CodexFlow.Core.Execution;
 using CodexFlow.Core.Execution.Approval;
 using CodexFlow.Core.Gateway;
 using CodexFlow.Core.Models;
+using CodexFlow.Domain.Jobs;
 using CodexFlow.Gateway;
 using CodexFlow.Local;
 using CodexFlow.Orchestration.Hosting;
@@ -240,18 +242,34 @@ public sealed class DailyShellAndWorkModeTests : IDisposable
         Assert.Contains("同意生成计划不等于批准执行", systemPrompts.First(), StringComparison.Ordinal);
     }
 
-    [Fact]
-    public async Task WorkerCompletionPublishesTheSavedSummaryToItsConversation()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WorkerCompletionPublishesOnlyTheCurrentAttemptToItsConversation(bool supersededDuringSummary)
     {
         const string summary = "修复已完成，7 项测试通过。";
-        var llm = new FakeStreamingLlmExecutor((_, _) => [new ChatResponseUpdate(ChatRole.Assistant, summary)]);
+        var notificationInput = new List<string>();
+        var llm = new FakeStreamingLlmExecutor((request, _) =>
+        {
+            notificationInput.AddRange(request.Messages.Select(message => message.Text));
+            return [new ChatResponseUpdate(ChatRole.Assistant, summary)];
+        });
         await using var host = await StartHostAsync(llm);
         using var scope = host.Services.CreateScope();
         var chat = scope.ServiceProvider.GetRequiredService<CodexFlow.Application.IChatService>();
         var session = await chat.CreateSession(LocalUser.Id, "Development repair");
         var conversation = await chat.CreateConversationInSession(LocalUser.Id, session);
         var processor = scope.ServiceProvider.GetRequiredService<IGatewayMessageProcessor>();
+        var jobs = scope.ServiceProvider.GetRequiredService<IJobStore>();
+        var job = new BackgroundJob
+        {
+            JobType = "ForgeWorker", SessionId = session, TaskId = "repair",
+            Status = BackgroundJobStatus.Completed, Attempt = 2, NotificationStatus = NotificationStatus.Suppressed
+        };
+        await jobs.CreateAsync(job, new JobCheckpoint { JobId = job.JobId, CurrentStep = "Completed", Attempt = job.Attempt },
+            new OutboxEvent { JobId = job.JobId, EventType = "JobCreated" }, TestContext.Current.CancellationToken);
         var events = new List<GatewaySseEvent>();
+        var changedAttempt = false;
 
         await processor.ProcessAsync(new GatewayMessage
         {
@@ -261,18 +279,38 @@ public sealed class DailyShellAndWorkModeTests : IDisposable
             UserId = LocalUser.Id,
             TaskId = "repair",
             Content = "后台作业已完成",
-            Meta = new() { JobId = "repair-job", SingleTaskOnly = true }
-        }, evt =>
+            Meta = new() { JobId = job.JobId, OutcomeAttempt = 2, SingleTaskOnly = true }
+        }, async evt =>
         {
             events.Add(evt);
-            return ValueTask.CompletedTask;
+            if (supersededDuringSummary && !changedAttempt && evt.Type == GatewaySseEventType.Content)
+            {
+                changedAttempt = true;
+                job.Status = BackgroundJobStatus.Queued;
+                job.Attempt = 3;
+                Assert.Equal(1, await jobs.ApplyTransitionsAsync([
+                    new JobTransition(JobTransitionKind.Retry, job, BackgroundJobStatus.Completed, null, 2,
+                        new OutboxEvent { JobId = job.JobId, EventType = "JobRetried" })
+                ], TestContext.Current.CancellationToken));
+            }
         }, CancellationToken.None);
+
+        Assert.Contains(notificationInput, prompt => prompt.Contains("当前是第 3 次运行", StringComparison.Ordinal));
+        Assert.Contains(notificationInput, prompt => prompt.Contains("只有宿主的独立验收回执", StringComparison.Ordinal));
+        if (supersededDuringSummary)
+        {
+            Assert.True(changedAttempt);
+            Assert.DoesNotContain(events, evt => evt.Type == GatewaySseEventType.SystemMessage);
+            Assert.Empty(await chat.GetConversationMessages(conversation));
+            return;
+        }
 
         var saved = Assert.Single(await chat.GetConversationMessages(conversation));
         Assert.Equal(summary, saved.AiContent);
         var notice = Assert.IsAssignableFrom<IReadOnlyDictionary<string, object?>>(
             Assert.Single(events, evt => evt.Type == GatewaySseEventType.SystemMessage).Payload);
         Assert.Equal("worker_completion_summary", notice["noticeType"]);
+        Assert.Equal(2, notice["attempt"]);
         Assert.Equal(conversation, notice["conversationId"]);
         Assert.Equal(saved.Id + "_a", notice["messageId"]);
         Assert.Equal(summary, notice["content"]);

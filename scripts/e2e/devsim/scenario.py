@@ -20,12 +20,12 @@ from typing import Any, Callable
 from fixtures import known_fixture_names
 
 AUDIT_STATES = {0: "NotRun", 1: "Pass", 2: "Fail", 3: "NeedsReview", 4: "Error"}
-STEP_KEYS = {"name", "say", "repo", "accept_debt", "approve_upgrades", "timeout_min", "wait_jobs", "verify", "expect"}
+STEP_KEYS = {"name", "say", "repo", "accept_debt", "approve_upgrades", "approve_plan", "timeout_min", "wait_jobs", "verify", "expect"}
 EXPECT_KEYS = {"reply_not_empty", "reply_contains_any", "reply_not_contains", "tools_include", "tools_exclude", "chat_error",
                "jobs", "tasklist_min", "tasklist_max", "verify"}
 JOB_EXPECT_KEYS = {"none", "completed_min", "failed_max", "failed_detail_code", "retried_min", "retried_max", "retry_detail_code"}
 VERIFY_EXPECT_KEYS = {
-    "build_passed", "tests_passed", "audit_state", "audit_state_in",
+    "identity_verified", "build_passed", "tests_passed", "audit_state", "audit_state_in",
     "max_finding_severity", "failure_code", "verification_status", "verified_without_isolation",
 }
 SEVERITY_RANK = {"Low": 1, "Moderate": 2, "High": 3, "Critical": 4}
@@ -33,6 +33,24 @@ SEVERITY_RANK = {"Low": 1, "Moderate": 2, "High": 3, "Critical": 4}
 
 class ScenarioError(ValueError):
     """The scenario file itself is wrong (caught before anything runs)."""
+
+
+def with_read_only_analysis(scenario: dict[str, Any]) -> dict[str, Any]:
+    if not str(scenario.get("repo", "")).startswith("fixture:"):
+        return scenario
+    steps = scenario["steps"]
+    for index, step in enumerate(steps):
+        if "create_session_plan" not in step.get("expect", {}).get("tools_include", []):
+            continue
+        analysis = {
+            "name": "read-only analysis",
+            "say": "请用只读工具阅读 README，并检查与其中已知缺陷相关的实现和测试。"
+                   "给出根因及修复、回归测试会涉及的确切仓库相对路径。此轮只分析，先询问是否需要生成修复计划。",
+            "timeout_min": 10,
+            "expect": {"reply_not_empty": True, "tools_exclude": ["create_session_plan"], "jobs": {"none": True}},
+        }
+        return {**scenario, "steps": [*steps[:index], analysis, *steps[index:]]}
+    return scenario
 
 
 def validate_scenario(scenario: dict[str, Any]) -> None:
@@ -149,6 +167,7 @@ def evaluate(expect: dict[str, Any], *, chat: Any, jobs: list[dict[str, Any]], t
     if wanted_verify is not None:
         receipt = receipt or {}
         mapping = {
+            "identity_verified": "identityVerified",
             "build_passed": "buildPassed",
             "tests_passed": "testsPassed",
             "failure_code": "failureCode",
@@ -177,7 +196,19 @@ def _job_summaries(client: Any, jobs: list[dict[str, Any]]) -> list[dict[str, An
     """How every job ended, with the failure detail of failed ones (best effort: a history that cannot be read is not a failed step)."""
     summaries = []
     for job in jobs:
-        entry: dict[str, Any] = {"task": job.get("taskId"), "type": job.get("jobType"), "status": job.get("status")}
+        entry: dict[str, Any] = {"id": job.get("jobId"), "attempt": job.get("attempt"), "task": job.get("taskId"),
+                                 "type": job.get("jobType"), "status": job.get("status")}
+        runtime = job.get("forgeRun")
+        if isinstance(runtime, dict):
+            entry["forge_run"] = {key: runtime[key] for key in (
+                "roundBudget", "totalRounds", "toolCalls", "durationMs", "inputTokens", "cachedInputTokens",
+                "outputTokens", "compactPrompt", "advisoryProgress", "terminationReason") if key in runtime}
+            if job.get("attempt") and hasattr(client, "job_retries"):
+                try:
+                    entry["previous_forge_runs"] = [retry["previousForgeRun"] for retry in client.job_retries(job["jobId"])
+                                                    if isinstance(retry.get("previousForgeRun"), dict)]
+                except Exception:  # noqa: BLE001 - a missing history leaves the run incomplete for token accounting
+                    entry["previous_forge_runs"] = None
         if job.get("status") in ("Failed", "FailedRecoveryNeeded"):
             try:
                 payload = client.job_failure(job["jobId"])
@@ -212,6 +243,7 @@ def _condense_receipt(receipt: dict[str, Any]) -> dict[str, Any]:
     audit = receipt.get("audit") or receipt.get("Audit") or {}
     return {
         "failure_code": receipt.get("failureCode"), "build_passed": receipt.get("buildPassed"), "tests_passed": receipt.get("testsPassed"),
+        "identity_verified": receipt.get("identityVerified"), "test_count": receipt.get("testCount"),
         "build_exit_code": receipt.get("buildExitCode"), "message": str(receipt.get("message") or "")[:300],
         "verification_status": receipt.get("verificationStatus"),
         "verified_without_isolation": receipt.get("verifiedWithoutIsolation"),
@@ -247,6 +279,7 @@ def run_scenario(scenario: dict[str, Any], client: Any, *, repo: str | None = No
     started = clock()
     results: list[dict[str, Any]] = []
     failed = False
+    approval_requested_at: datetime | None = None
     client.login()
     client.open_session(f"devsim-{scenario['name']}-{int(started)}")
 
@@ -261,8 +294,11 @@ def run_scenario(scenario: dict[str, Any], client: Any, *, repo: str | None = No
             chat = None
             if "say" in step:
                 log(f"[{scenario['name']}] step {index}: say")
+                if "wait_jobs" in step or step.get("accept_debt") or step.get("approve_upgrades") or step.get("approve_plan"):
+                    approval_requested_at = datetime.fromtimestamp(clock(), tz=timezone.utc)
+                approval_options = {"approve_plan": True} if step.get("approve_plan") else {}
                 chat = client.say(step["say"].replace("{repo}", repo or ""), repo=repo if step.get("repo") else None, accept_debt=bool(step.get("accept_debt")),
-                                  approve_upgrades=step.get("approve_upgrades"), timeout_minutes=step.get("timeout_min", 10))
+                                  approve_upgrades=step.get("approve_upgrades"), timeout_minutes=step.get("timeout_min", 10), **approval_options)
             if "wait_jobs" in step:
                 log(f"[{scenario['name']}] step {index}: waiting for jobs")
                 client.wait_for_jobs(timeout_minutes=step["wait_jobs"].get("timeout_min", 40))
@@ -298,6 +334,14 @@ def run_scenario(scenario: dict[str, Any], client: Any, *, repo: str | None = No
                     record["tasks"] = task_timings(tasklist if tasklist is not None else client.tasklist())
                 except Exception as error:  # noqa: BLE001 - timings are diagnostics, not a reason to fail the step
                     record["tasks_unavailable"] = str(error)[:120]
+                completed_ids = {job["jobId"] for job in jobs if job.get("jobId") and job.get("forgeRun") and job.get("status") == "Completed"}
+                if approval_requested_at and completed_ids and hasattr(client, "wait_for_worker_notifications"):
+                    record["approval_requested_at_utc"] = approval_requested_at.isoformat()
+                    notices = client.wait_for_worker_notifications(completed_ids)
+                    record["completion_notifications"] = notices
+                    timestamps = [_parse_utc(timestamp) for timestamp in notices.values()]
+                    if notices.keys() == completed_ids and all(timestamps):
+                        record["approval_to_notification_s"] = round((max(timestamps) - approval_requested_at).total_seconds(), 2)
             if receipt is not None:
                 record["receipt"] = _condense_receipt(receipt)
             record["passed"] = all(check["ok"] for check in record["checks"])

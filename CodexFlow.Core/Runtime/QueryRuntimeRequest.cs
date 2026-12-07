@@ -37,6 +37,9 @@ public sealed record QueryRuntimeRequest
     /// <summary>最大轮次（不同入口可配置不同值）</summary>
     public int MaxRounds { get; init; } = 20;
 
+    /// <summary>Use advisory Forge progress messages for this attempt.</summary>
+    public bool AdvisoryForgeProgress { get; init; }
+
     /// <summary>是否启用工具（某些场景如 Stage 1 空项目需要禁用）</summary>
     public bool EnableTools { get; init; } = true;
 

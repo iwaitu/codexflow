@@ -1051,6 +1051,27 @@
             "string",
             "null"
           ]
+        },
+        "jobId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "taskId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "attempt": {
+          "type": "integer"
+        },
+        "round": {
+          "type": "integer"
+        },
+        "roundBudget": {
+          "type": "integer"
         }
       },
       "required": [
@@ -1108,6 +1129,24 @@
           "type": "string"
         },
         "text": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "jobId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "attempt": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "completedAtUtc": {
           "type": [
             "string",
             "null"

@@ -4,6 +4,14 @@
 
 namespace CodexFlow.Application.Jobs.Dtos
 {
+    public sealed record ForgeRunDto(
+        int RoundBudget, int TotalRounds, int ToolCalls, long DurationMs,
+        int? InputTokens, int? CachedInputTokens, int? OutputTokens,
+        bool CompactPrompt, bool AdvisoryProgress, string TerminationReason,
+        string[] ChangedFiles, bool WorktreeRetained, ForgeRunVerificationDto? LastVerification);
+
+    public sealed record ForgeRunVerificationDto(string Kind, string Outcome, int? ExitCode, int? Passed, int? Failed);
+
     public sealed record WorkerA2aPartDto(string Text);
     public sealed record WorkerA2aMessageDto(string MessageId, string Role, string ContextId, string TaskId, WorkerA2aPartDto[] Parts);
     public sealed record WorkerA2aStatusDto(string State, WorkerA2aMessageDto? Message);
@@ -154,6 +162,8 @@ namespace CodexFlow.Application.Jobs.Dtos
         public BackgroundJobVerificationDto? Verification { get; set; }
         /// <summary>宿主对 Forge 产物的持久化验收结果。</summary>
         public BackgroundJobArtifactVerificationDto? ArtifactVerification { get; set; }
+        /// <summary>Terminal run facts for the current Forge attempt, when available.</summary>
+        public ForgeRunDto? ForgeRun { get; set; }
         /// <summary>作业失败时的结构化原因；其他状态为 null。</summary>
         public BackgroundJobFailureDto? Failure { get; set; }
         /// <summary>进度值，当前主要为兼容字段。</summary>

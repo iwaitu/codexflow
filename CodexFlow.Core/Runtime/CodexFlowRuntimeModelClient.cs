@@ -398,12 +398,8 @@ internal sealed class CodexFlowRuntimeModelClient(
             return fromProvider;
         }
 
-        var writeTool = ForgeProgressGuard.PickWriteTool(request.Tools.Select(static tool => tool.CanonicalName));
-        var guard = ForgeProgressGuard.Build(
-            _coreRequest.EntryPoint,
-            _evidence.CallsSinceLastWrite,
-            writeTool,
-            _evidence.ForcedWriteRounds);
+        var guard = _evidence.BuildForgeProgress(
+            ReadStepIndex(request.StepId), request.Tools.Select(static tool => tool.CanonicalName));
         if (guard == null)
         {
             return fromProvider;

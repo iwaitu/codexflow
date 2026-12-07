@@ -3,6 +3,8 @@
 // If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 using CodexFlow.Core.Abstractions;
+using CodexFlow.Core.Agents.Tools;
+using CodexFlow.Core.Execution;
 using CodexFlow.Core.Models;
 using Microsoft.Extensions.Logging;
 
@@ -36,6 +38,11 @@ public sealed class DefaultCodexGuardrail : ICodexGuardrail
         "ApplyPatchTool"
     };
 
+    private static readonly HashSet<string> PatchTools = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "ivilson_smart_patch", "apply_patch", "ApplyPatchTool"
+    };
+
     public DefaultCodexGuardrail(
         ICodeAnalysisService analysisService,
         ILogger<DefaultCodexGuardrail> logger)
@@ -61,8 +68,11 @@ public sealed class DefaultCodexGuardrail : ICodexGuardrail
             return GuardrailCheckResult.Allowed;
         }
 
-        // 提取目标文件路径
-        var targetPath = ExtractTargetPath(toolName, arguments);
+        var workspaceRoot = new TrustedExecutionContextAccessor().Current?.WorkspaceRoot ?? session.WorkspacePath;
+        var targetPaths = PatchTools.Contains(toolName)
+            ? ExtractPatchPaths(toolName, arguments, workspaceRoot)
+            : [ExtractTargetPath(toolName, arguments) ?? string.Empty];
+        var targetPath = targetPaths.FirstOrDefault();
         if (string.IsNullOrWhiteSpace(targetPath))
         {
             _logger.LogDebug("Could not extract target path from tool {ToolName} arguments", toolName);
@@ -72,10 +82,10 @@ public sealed class DefaultCodexGuardrail : ICodexGuardrail
         try
         {
             // 构建依赖图
-            var graph = await _analysisService.BuildGraphAsync(session.WorkspacePath, ct).ConfigureAwait(false);
+            var graph = await _analysisService.BuildGraphAsync(workspaceRoot, ct).ConfigureAwait(false);
             if (graph == null)
             {
-                _logger.LogWarning("Failed to build dependency graph for workspace {Workspace}", session.WorkspacePath);
+                _logger.LogWarning("Failed to build dependency graph for workspace {Workspace}", workspaceRoot);
                 return GuardrailCheckResult.Blocked("Dependency analysis is unavailable.", targetPath, "AnalysisUnavailable");
             }
 
@@ -84,20 +94,18 @@ public sealed class DefaultCodexGuardrail : ICodexGuardrail
             var taskRisk = currentTask?.RiskLevel ?? "Medium";
 
             // 执行熔断检查
-            var guardResult = await _analysisService.CheckGuardrailAsync(graph, targetPath, taskRisk).ConfigureAwait(false);
-            ct.ThrowIfCancellationRequested();
-            if (guardResult is null)
-                return GuardrailCheckResult.Blocked("Guardrail analysis returned no decision.", targetPath, "AnalysisUnavailable");
-
-            if (guardResult.IsBlocked)
+            foreach (var path in targetPaths)
             {
-                _logger.LogWarning(
-                    "Guardrail blocked tool {ToolName} for path {Path}. Reason: {Reason}",
-                    toolName, targetPath, guardResult.Reason);
+                targetPath = path;
+                var guardResult = await _analysisService.CheckGuardrailAsync(graph, path, taskRisk).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                if (guardResult is null)
+                    return GuardrailCheckResult.Blocked("Guardrail analysis returned no decision.", path, "AnalysisUnavailable");
 
-                return GuardrailCheckResult.Blocked(
-                    guardResult.Reason ?? "目标文件被熔断机制锁定",
-                    targetPath);
+                if (!guardResult.IsBlocked) continue;
+
+                _logger.LogWarning("Guardrail blocked tool {ToolName} for path {Path}. Reason: {Reason}", toolName, path, guardResult.Reason);
+                return GuardrailCheckResult.Blocked(guardResult.Reason ?? "目标文件被熔断机制锁定", path);
             }
 
             return GuardrailCheckResult.Allowed;
@@ -112,6 +120,31 @@ public sealed class DefaultCodexGuardrail : ICodexGuardrail
             return GuardrailCheckResult.Blocked("Guardrail analysis did not complete.", targetPath,
                 ex is TimeoutException or OperationCanceledException ? "AnalysisTimeout" : "AnalysisUnavailable");
         }
+    }
+
+    private static string[] ExtractPatchPaths(string toolName, IDictionary<string, object?> arguments, string? workspaceRoot)
+    {
+        arguments.TryGetValue("patch", out var patch);
+        arguments.TryGetValue("patch_content", out var patchContent);
+        var traditional = string.Equals(toolName, "ivilson_smart_patch", StringComparison.OrdinalIgnoreCase)
+            ? patchContent?.ToString() ?? patch?.ToString()
+            : patch?.ToString() ?? patchContent?.ToString();
+        var targets = new HashSet<string>(StringComparer.Ordinal);
+        if (traditional is not null)
+        {
+            foreach (var target in PatchPayloadNormalizer.ReadTargets(traditional, workspaceRoot)) targets.Add(target.Path);
+        }
+
+        if (!string.IsNullOrWhiteSpace(workspaceRoot) && arguments.TryGetValue("request", out var request) &&
+            CodexToolFunctionAdapterFactory.CreateHashlineRequestFromInput(request) is { } hashline &&
+            hashline.TryGetValue("filePath", out var value) && value is string filePath)
+        {
+            var normalized = Path.IsPathRooted(filePath) ? filePath : ToolPathResolver.NormalizeDuplicateRepoPrefix(filePath, workspaceRoot);
+            if (ToolPathResolver.TryCombineWithinRoot(workspaceRoot, normalized, out var fullPath))
+                targets.Add(Path.GetRelativePath(workspaceRoot, fullPath).Replace('\\', '/'));
+        }
+
+        return targets.ToArray();
     }
 
     /// <summary>

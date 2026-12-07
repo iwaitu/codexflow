@@ -107,7 +107,8 @@ public sealed class EfJobStore(IJobDbContext db) : IJobStore
                 .SetProperty(job => job.ErrorMessage, job => worker ? next.ErrorMessage : job.ErrorMessage)
                 .SetProperty(job => job.UpdatedAtUtc, next.UpdatedAtUtc), ct),
             JobTransitionKind.Resume => query.ExecuteUpdateAsync(setters => setters.SetProperty(job => job.Status, next.Status)
-                .SetProperty(job => job.PayloadJson, next.PayloadJson).SetProperty(job => job.WaitingReason, next.WaitingReason)
+                .SetProperty(job => job.PayloadJson, next.PayloadJson).SetProperty(job => job.Attempt, next.Attempt)
+                .SetProperty(job => job.WaitingReason, next.WaitingReason)
                 .SetProperty(job => job.ErrorMessage, next.ErrorMessage).SetProperty(job => job.RunnerId, next.RunnerId)
                 .SetProperty(job => job.ClaimToken, next.ClaimToken).SetProperty(job => job.LeaseExpiresAtUtc, next.LeaseExpiresAtUtc)
                 .SetProperty(job => job.DequeuedAtUtc, next.DequeuedAtUtc).SetProperty(job => job.StartedAtUtc, next.StartedAtUtc)

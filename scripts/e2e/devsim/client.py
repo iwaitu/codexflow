@@ -41,6 +41,7 @@ class ChatResult:
     error: str | None = None
     conversation_id: str | None = None
     last_event_id: int = 0
+    worker_notifications: dict[str, str] = field(default_factory=dict)
 
 
 class SseAccumulator:
@@ -91,6 +92,10 @@ class SseAccumulator:
         elif self._event == "heartbeat":
             if int(data.get("pendingApprovals") or 0) > 0:
                 self.result.needs_approval_reconcile = True
+        elif self._event == "system_message" and data.get("noticeType") == "worker_completion_summary":
+            job_id, completed_at = data.get("jobId"), data.get("completedAtUtc")
+            if isinstance(job_id, str) and isinstance(completed_at, str):
+                self.result.worker_notifications[job_id] = completed_at
         elif self._event in ("done", "error"):
             if self.message_id and data.get("messageId") not in (None, self.message_id):
                 return False
@@ -140,6 +145,7 @@ class GatewayClient:
         self.session_id: str | None = None
         self.conversation_id: str | None = None
         self.last_event_id = 0
+        self.worker_notifications: dict[str, str] = {}
 
     # -- transport ------------------------------------------------------------------------------------------------
     def _connection(self, timeout: float):
@@ -268,11 +274,12 @@ class GatewayClient:
         self.session_id = json.loads(text)["sessionId"]
         self.conversation_id = None
         self.last_event_id = 0
+        self.worker_notifications.clear()
         return self.session_id
 
     # -- chat -----------------------------------------------------------------------------------------------------
     def say(self, message: str, *, repo: str | None = None, accept_debt: bool = False,
-            approve_upgrades: Iterable[str] | None = None, timeout_minutes: float = 10,
+            approve_upgrades: Iterable[str] | None = None, approve_plan: bool = False, timeout_minutes: float = 10,
             line_source: Callable[[str, int], Iterable[str]] | None = None) -> ChatResult:
         """Sends one message and follows the event stream until that message is answered or the time is up.
 
@@ -289,8 +296,17 @@ class GatewayClient:
             body["gitRepoUrl"] = repo
         upgrades = list(approve_upgrades or [])
         needs_control = False
-        if accept_debt or upgrades:
+        if approve_plan or accept_debt or upgrades:
             action: dict[str, Any] = {"action": "approve", "acceptExistingDependencyDebt": bool(accept_debt)}
+            if approve_plan:
+                plan = self.get_json(f"/api/gateway/session/{self.session_id}/plan")
+                if not isinstance(plan, dict) or plan.get("status") != "ReadyForApproval":
+                    raise GatewayError("The host has no plan ready for approval")
+                identity = {"planArtifactId": plan.get("planArtifactId"), "planVersion": plan.get("version"),
+                            "planHash": plan.get("markdownHash"), "writeScopeHash": plan.get("writeScopeHash")}
+                if not all(isinstance(value, str) and value for value in identity.values()):
+                    raise GatewayError("The host plan is missing its approval identity")
+                action.update(identity, startExecution=True, idempotencyKey=json.dumps(identity, sort_keys=True))
             if upgrades:
                 action["approveDependencyUpgrades"] = upgrades
             body["structuredAction"] = action
@@ -329,12 +345,13 @@ class GatewayClient:
                 if self.auto_approve:
                     self.drain_pending_approvals()
         self.last_event_id = accumulator.result.last_event_id
+        self.worker_notifications.update(accumulator.result.worker_notifications)
         if accumulator.result.conversation_id:
             self.conversation_id = accumulator.result.conversation_id
         return accumulator.result
 
-    def _sse_lines(self, session_id: str, last_event_id: int) -> Iterable[str]:
-        connection = self._connection(120)
+    def _sse_lines(self, session_id: str, last_event_id: int, timeout_seconds: float = 120) -> Iterable[str]:
+        connection = self._connection(timeout_seconds)
         try:
             headers = self._headers({"Accept": "text/event-stream"})
             if last_event_id:
@@ -348,6 +365,24 @@ class GatewayClient:
                 yield raw.decode("utf-8", "replace").rstrip("\r\n")
         finally:
             connection.close()
+
+    def wait_for_worker_notifications(self, job_ids: set[str], timeout_seconds: float = 30) -> dict[str, str]:
+        """Read completion notice timestamps without putting notification content on disk."""
+        if self.session_id and job_ids - self.worker_notifications.keys():
+            accumulator = SseAccumulator(None)
+            accumulator.result.last_event_id = self.last_event_id
+            deadline = time.monotonic() + timeout_seconds
+            try:
+                for line in self._sse_lines(self.session_id, self.last_event_id, timeout_seconds):
+                    accumulator.feed(line)
+                    self.worker_notifications.update(accumulator.result.worker_notifications)
+                    if time.monotonic() >= deadline or not job_ids - self.worker_notifications.keys():
+                        break
+            except (OSError, http.client.HTTPException):
+                pass
+            finally:
+                self.last_event_id = accumulator.result.last_event_id
+        return {job_id: timestamp for job_id, timestamp in self.worker_notifications.items() if job_id in job_ids}
 
     # -- reads ----------------------------------------------------------------------------------------------------
     def jobs(self) -> list[dict[str, Any]]:
@@ -369,16 +404,21 @@ class GatewayClient:
         return {}
 
     def job_retries(self, job_id: str) -> list[dict[str, Any]]:
-        """The retries the host queued for the job (reason, detail code of the attempt that ended, attempt number)."""
+        """The retries and new Forge attempts queued for the job."""
         history = self.get_json(f"/api/jobs/{job_id}/history")
         events = history if isinstance(history, list) else history.get("events", [])
         retries = []
         for event in events:
-            if event.get("eventType") == "JobRetried":
+            kind = event.get("eventType")
+            if kind in ("JobRetried", "JobResumed"):
                 try:
-                    retries.append(json.loads(event.get("payloadJson") or "{}"))
+                    payload = json.loads(event.get("payloadJson") or "{}")
                 except ValueError:
-                    retries.append({})
+                    payload = {}
+                if not isinstance(payload, dict):
+                    payload = {}
+                if kind == "JobRetried" or "previousForgeRun" in payload:
+                    retries.append(payload)
         return retries
 
     def wait_for_jobs(self, timeout_minutes: float = 40, poll_seconds: float = 5, quiet_polls: int = 16,

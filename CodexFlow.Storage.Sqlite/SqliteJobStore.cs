@@ -125,7 +125,7 @@ public sealed class SqliteJobStore(SqliteConnectionFactory connections) : IJobSt
             JobTransitionKind.Cancel => "CancelledAtUtc = $cancelled, FinishedAtUtc = $finished, " +
                 "NotificationStatus = CASE WHEN $worker THEN $notification ELSE NotificationStatus END, " +
                 "ErrorMessage = CASE WHEN $worker THEN $error ELSE ErrorMessage END",
-            JobTransitionKind.Resume => "PayloadJson = $payload, WaitingReason = NULL, ErrorMessage = NULL, RunnerId = NULL, " +
+            JobTransitionKind.Resume => "PayloadJson = $payload, Attempt = $attempt, WaitingReason = NULL, ErrorMessage = NULL, RunnerId = NULL, " +
                 "ClaimToken = NULL, LeaseExpiresAtUtc = NULL, DequeuedAtUtc = NULL, StartedAtUtc = NULL, " +
                 "FinishedAtUtc = NULL, NotificationStatus = $notification",
             JobTransitionKind.DenyApproval => "WaitingReason = NULL, ErrorMessage = $error, ResultPayloadJson = $result, " +
@@ -167,6 +167,7 @@ public sealed class SqliteJobStore(SqliteConnectionFactory connections) : IJobSt
                 break;
             case JobTransitionKind.Resume:
                 Add(command, "$payload", job.PayloadJson);
+                Add(command, "$attempt", job.Attempt);
                 Add(command, "$notification", job.NotificationStatus?.ToString());
                 break;
             case JobTransitionKind.DenyApproval:

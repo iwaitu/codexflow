@@ -2,6 +2,7 @@
 // This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0.
 // If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
+using CodexFlow.Core.Execution;
 using System.Text;
 using System.Text.RegularExpressions;
 
@@ -9,6 +10,35 @@ namespace CodexFlow.Core.Agents.Tools;
 
 internal static class PatchPayloadNormalizer
 {
+    private static readonly Regex PatchTargetLineRegex = new(
+        @"^\*\*\* (?:(?<op>Add|Update|Delete) File|Move to): (?<path>.+?)\s*$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Multiline);
+
+    public static IEnumerable<(string Path, bool IsNewFile)> ReadTargets(string text, string? workspaceRoot)
+    {
+        if (string.IsNullOrWhiteSpace(text)) yield break;
+
+        var patch = NormalizeTraditionalPatch(string.IsNullOrWhiteSpace(workspaceRoot)
+            ? text
+            : ToolPathResolver.NormalizeDuplicateRepoPrefixInPatch(text, workspaceRoot), out _);
+        if (!LooksLikeCodexPatchEnvelope(patch))
+        {
+            if (SafeUnifiedPatchApplier.TryCollectPaths(patch, out var paths, out _))
+            {
+                foreach (var path in paths) yield return (path, false);
+            }
+
+            yield break;
+        }
+
+        foreach (Match match in PatchTargetLineRegex.Matches(patch))
+        {
+            var path = match.Groups["path"].Value.Trim();
+            if (!string.IsNullOrWhiteSpace(path))
+                yield return (path, string.Equals(match.Groups["op"].Value, "Add", StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
     public static string NormalizeTraditionalPatch(string patch, out int removedDuplicateEndPatchCount)
     {
         var normalizedLineEndings = NormalizeLineEndings(patch);

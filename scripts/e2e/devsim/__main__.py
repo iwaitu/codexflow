@@ -15,6 +15,7 @@ Exit code 0 on success, 1 on failures (scenarios failed / pass rate under the th
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import subprocess
 import sys
@@ -24,9 +25,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import report  # noqa: E402
+from forge_comparison import compare_runs  # noqa: E402
 from client import GatewayClient, GatewayError  # noqa: E402
 from fixtures import file_url, generate  # noqa: E402
-from scenario import ScenarioError, load_all, run_scenario  # noqa: E402
+from scenario import ScenarioError, load_all, run_scenario, with_read_only_analysis  # noqa: E402
 
 SCENARIO_DIR = Path(__file__).resolve().parent / "scenarios"
 
@@ -77,17 +79,41 @@ def _failed_setup(scenario: dict, repo: str | None, error: Exception) -> dict:
 def execute(selected: list[dict], args: argparse.Namespace, out_dir: Path | None) -> list[dict]:
     """Runs the scenarios once. Each result is written as soon as it exists, so an interrupted batch keeps what it finished."""
 
+    fixture_commits: dict[str, str] = {}
+
     def resolve_fixture(name: str) -> str:
         """A fresh repository per scenario run, so earlier runs can never leak into this one."""
         base = Path(args.fixtures_dir).resolve()
         existing = len(list(base.glob(name + "-*"))) if base.exists() else 0
-        return file_url(generate(name, base / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}-{existing}"))
+        fixture = generate(name, base / f"{name}-{time.strftime('%Y%m%d-%H%M%S')}-{existing}")
+        url = file_url(fixture)
+        fixture_commits[url] = subprocess.run(["git", "-C", str(fixture), "rev-parse", "HEAD"],
+                                              check=True, capture_output=True, text=True, timeout=10).stdout.strip()
+        return url
 
     results = []
     meta = run_metadata(getattr(args, "label", None))
+    for key in ("host_commit", "repo_commit", "model", "reasoning_effort", "experiment"):
+        if value := getattr(args, key, None):
+            meta[key] = value
+    if "experiment" in meta:
+        meta["repeat_index"] = getattr(args, "repeat_index", 1)
+        if getattr(args, "analyze_before_plan", False):
+            meta["analyze_before_plan"] = True
     if out_dir:
         out_dir.mkdir(parents=True, exist_ok=True)
     for scenario in selected:
+        if "experiment" in meta and any("verify" in step for step in scenario["steps"]):
+            scenario = copy.deepcopy(scenario)
+            if meta.get("analyze_before_plan"):
+                scenario = with_read_only_analysis(scenario)
+            for step in scenario["steps"]:
+                if "say" in step and "wait_jobs" in step:
+                    step["approve_plan"] = True
+                if "verify" in step:
+                    checks = step.setdefault("expect", {}).setdefault("verify", {})
+                    checks.setdefault("identity_verified", True)
+                    checks.setdefault("failure_code", None)
         client = GatewayClient(
             args.api,
             token_file=getattr(args, "token_file", None),
@@ -99,7 +125,8 @@ def execute(selected: list[dict], args: argparse.Namespace, out_dir: Path | None
             result = run_scenario(scenario, client, repo=args.repo, log=lambda text: print(text, flush=True), fixture_resolver=resolve_fixture)
         except (GatewayError, ScenarioError) as error:
             result = _failed_setup(scenario, args.repo, error)
-        result["meta"] = meta
+        fixture_commit = fixture_commits.get(result.get("repo"))
+        result["meta"] = {**meta, "repo_commit": fixture_commit} if fixture_commit else meta
         results.append(result)
         print(f"{'PASS' if result['passed'] else 'FAIL'}  {result['scenario']}  ({result['duration_s']}s)", flush=True)
         if out_dir:
@@ -151,6 +178,16 @@ def main(argv: list[str] | None = None) -> int:
                             "(on Local backend requires Local:UnsafeFileControlToken=true and marks selfApprovalProtection=false)")
         p.add_argument("--repo", default=None, help="repository URL overriding the scenario's own")
         p.add_argument("--label", default=None, help="name of the host build under test (recorded in the results and shown in the trend)")
+        p.add_argument("--host-commit", help="source commit of the running host, recorded in the report")
+        p.add_argument("--repo-commit", help="pinned revision of the benchmark repository, recorded in the report")
+        p.add_argument("--model", help="model configured on the test host, recorded in the report")
+        p.add_argument("--reasoning-effort", help="effort configured on the test host, recorded in the report")
+        p.add_argument("--repeat-start", type=int, default=1,
+                       help="repeat index of the first run when interleaving experiments across hosts")
+        p.add_argument("--experiment", choices=["baseline", "compact-prompt", "advisory-progress", "combined"],
+                       help="Forge variant configured on the test host")
+        p.add_argument("--analyze-before-plan", action="store_true",
+                       help="add a separate read-only analysis turn before planning in Forge fixture experiments")
         p.add_argument("--fixtures-dir", default=".tmp/devsim-fixtures",
                        help="where fixture repositories are generated; the host must allow local repositories under it "
                             "(Workspace:AllowedLocalRepositoryRoots)")
@@ -168,6 +205,10 @@ def main(argv: list[str] | None = None) -> int:
     rep.add_argument("--write", default=None, help="also write the markdown (and a .json next to it) here")
     rep.add_argument("--min-pass-rate", type=float, default=None, help="exit 1 when the pass rate over the window is below this (0-1)")
 
+    compare = sub.add_parser("compare", help="evaluate matched Forge experiments against the rollout criteria")
+    compare.add_argument("root", type=Path, help="root containing scenario result files from all three experiments")
+    compare.add_argument("--model", action="append", help="limit the comparison to a model in the cohort; repeat for each model")
+
     night = sub.add_parser("nightly", help="run every scenario, add the run to the history, write the trend, judge the run")
     night.add_argument("--root", required=True, help="results root; keeps the history and the trend files")
     night.add_argument("--repeat", type=int, default=1)
@@ -175,9 +216,15 @@ def main(argv: list[str] | None = None) -> int:
     night.add_argument("--min-pass-rate", type=float, default=0.8, help="exit 1 when the run just finished passes less than this (0-1)")
     host_options(night)
     args = parser.parse_args(argv)
+    if getattr(args, "analyze_before_plan", False) and not args.experiment:
+        parser.error("--analyze-before-plan requires --experiment")
 
     if args.command == "report":
         return report_command(Path(args.root), args.last, Path(args.write) if args.write else None, args.min_pass_rate)
+    if args.command == "compare":
+        outcome = compare_runs(args.root, set(args.model or []))
+        print(json.dumps(outcome, ensure_ascii=False, indent=2))
+        return 0 if outcome["passed"] else 1
 
     try:
         scenarios = load_all(SCENARIO_DIR)
@@ -192,6 +239,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.repeat < 1:
         print("--repeat must be at least 1", file=sys.stderr)
+        return 2
+    if args.repeat_start < 1:
+        print("--repeat-start must be at least 1", file=sys.stderr)
         return 2
     by_name = {scenario["name"]: scenario for scenario in scenarios}
     names = getattr(args, "names", [])
@@ -212,6 +262,7 @@ def main(argv: list[str] | None = None) -> int:
     started = time.time()
     all_results: list[list[dict]] = []
     for index in range(args.repeat):
+        args.repeat_index = args.repeat_start + index
         out_dir = out_root / run_directory_name(started, index, args.repeat) if out_root else None
         results = execute(selected, args, out_dir)
         all_results.append(results)

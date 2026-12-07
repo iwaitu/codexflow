@@ -492,6 +492,48 @@ public class TaskFileScopeGuardTests
 
         Assert.False(intervention.ShouldBlock);
     }
+
+    [Theory]
+    [InlineData("apply_patch", "patch")]
+    [InlineData("apply_patch", "patch_content")]
+    [InlineData("ivilson_smart_patch", "patch_content")]
+    public async Task TaskScopeInterventionHook_ChecksAllUnifiedDiffTargetsUsingTheToolsPatchArguments(string tool, string key)
+    {
+        var task = new CodexTask { Id = "T1", TaskType = "code", WriteScope = ["src/Parser.cs"] };
+        var scope = TaskFileScopeGuard.BuildTaskFileScope(task, useApprovedWriteScope: true);
+        var root = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "repo-b");
+        var hook = new TaskScopeInterventionHook(scope, NullLogger.Instance, workspaceRoot: root);
+        const string authorized = """
+            diff --git a/src/Parser.cs b/src/Parser.cs
+            --- a/src/Parser.cs
+            +++ b/src/Parser.cs
+            @@ -1 +1 @@
+            -old
+            +new
+            """;
+        const string outside = """
+            diff --git a/src/Other.cs b/src/Other.cs
+            --- a/src/Other.cs
+            +++ b/src/Other.cs
+            @@ -1 +1 @@
+            -old
+            +new
+            """;
+
+        var allowed = await hook.OnToolCallRequestedAsync(tool, new Dictionary<string, object?> { [key] = authorized }, session: null);
+        Assert.False(allowed.ShouldBlock, allowed.Reason);
+
+        var repoName = Path.GetFileName(root);
+        var prefixed = authorized.Replace(" a/src/", $" a/{repoName}/src/", StringComparison.Ordinal)
+            .Replace(" b/src/", $" b/{repoName}/src/", StringComparison.Ordinal);
+        var normalized = await hook.OnToolCallRequestedAsync(tool, new Dictionary<string, object?> { [key] = prefixed }, session: null);
+        Assert.False(normalized.ShouldBlock, normalized.Reason);
+
+        var denied = await hook.OnToolCallRequestedAsync(tool, new Dictionary<string, object?> { [key] = authorized + "\n" + outside }, session: null);
+        Assert.True(denied.ShouldBlock);
+        Assert.Contains("src/Other.cs", denied.Reason, StringComparison.Ordinal);
+    }
+
     // Live developer simulation (dependency-upgrade-node): the task whose only output is package-lock.json could not get the regenerated
     // lockfile back from `npm install --package-lock-only`; the export called it out of scope.
     [Fact]

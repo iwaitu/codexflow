@@ -242,7 +242,7 @@ internal static class WorkerExecutionPreflight
 
     private static bool ContainsLinkInMissingPath(string path)
     {
-        for (var directory = new DirectoryInfo(path); directory is not null; directory = directory.Parent)
+        for (var directory = new DirectoryInfo(GitArtifactInspector.NormalizeWorktreeRoot(path)); directory is not null; directory = directory.Parent)
         {
             if (directory.LinkTarget is not null ||
                 (directory.Exists && (directory.Attributes & FileAttributes.ReparsePoint) != 0))
@@ -280,8 +280,8 @@ internal static class WorkerExecutionPreflight
         try
         {
             return string.Equals(
-                Path.TrimEndingDirectorySeparator(Path.GetFullPath(a)),
-                Path.TrimEndingDirectorySeparator(Path.GetFullPath(b)),
+                GitArtifactInspector.NormalizeWorktreeRoot(a),
+                GitArtifactInspector.NormalizeWorktreeRoot(b),
                 OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
         }
         catch (Exception ex) when (ex is ArgumentException or IOException or NotSupportedException)
@@ -302,7 +302,8 @@ internal static class WorkerExecutionPreflight
     {
         try
         {
-            if (LocalRepositoryAuthorization.ContainsLink(path) || !IsInsideShadowRoot(path))
+            var normalizedPath = GitArtifactInspector.NormalizeWorktreeRoot(path);
+            if (LocalRepositoryAuthorization.ContainsLink(normalizedPath) || !IsInsideShadowRoot(normalizedPath))
             {
                 return false;
             }
@@ -340,11 +341,10 @@ internal static class WorkerExecutionPreflight
     private static bool IsInsideShadowRoot(string path)
     {
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         var candidates = new List<string>();
         if (OperatingSystem.IsWindows())
         {
-            var root = Path.GetPathRoot(full);
+            var root = Path.GetPathRoot(path);
             if (!string.IsNullOrWhiteSpace(root))
             {
                 candidates.Add(Path.Combine(root, "cfw", "shadows"));
@@ -353,7 +353,7 @@ internal static class WorkerExecutionPreflight
 
         candidates.Add(Path.Combine(Path.GetTempPath(), "codexflow-shadow-root", "shadows"));
         return candidates
-            .Select(candidate => Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate)))
-            .Any(candidate => full.StartsWith(candidate + Path.DirectorySeparatorChar, comparison));
+            .Select(GitArtifactInspector.NormalizeWorktreeRoot)
+            .Any(candidate => path.StartsWith(candidate + Path.DirectorySeparatorChar, comparison));
     }
 }

@@ -128,7 +128,12 @@ public static class SseEventContractSchema
                     ("name", OptionalStr()),
                     ("callId", OptionalStr()),
                     ("success", OptionalBool()),
-                    ("result", OptionalStr())),
+                    ("result", OptionalStr()),
+                    ("jobId", OptionalStr()),
+                    ("taskId", OptionalStr()),
+                    ("attempt", Int()),
+                    ("round", Int()),
+                    ("roundBudget", Int())),
                 required: ["type"]),
             [GatewaySseEventType.SetConversationId] = EventDef(
                 "Binds the active conversation identifier for this turn.",
@@ -140,7 +145,8 @@ public static class SseEventContractSchema
                 required: ["conversationId", "title"]),
             [GatewaySseEventType.SystemMessage] = EventDef(
                 "Host system notification message.",
-                Props(("type", OptionalStr()), ("noticeType", OptionalStr()), ("content", Str()), ("text", OptionalStr())),
+                Props(("type", OptionalStr()), ("noticeType", OptionalStr()), ("content", Str()), ("text", OptionalStr()),
+                    ("jobId", OptionalStr()), ("attempt", OptionalInt()), ("completedAtUtc", OptionalStr())),
                 required: ["content"]),
             [GatewaySseEventType.NextTaskStarted] = EventDef(
                 "Background plan task dispatch notification.",

@@ -20,12 +20,132 @@ namespace CodexFlow.Core.Tests.Execution;
 
 public sealed class ForgeRepositoryOwnershipRetryTests
 {
+    [Fact]
+    public async Task RetryPreflight_PreservesTheRegisteredShadowThroughTheMacTemporaryDirectoryAlias()
+    {
+        const string taskId = "T1";
+        var workspace = GitArtifactInspector.NormalizeWorktreeRoot(IsolationTestSupport.NewTempDir("shadow-retry"));
+        var git = new GitService(NullLogger<GitService>.Instance);
+        try
+        {
+            Assert.True(await git.InitRepositoryAsync(workspace));
+            var shadow = await git.CreateShadowWorktreeAsync(workspace, taskId, "main");
+            Assert.NotNull(shadow);
+            var canonical = GitArtifactInspector.NormalizeWorktreeRoot(shadow);
+            var savedPath = OperatingSystem.IsMacOS() &&
+                (canonical.StartsWith("/private/var/", StringComparison.Ordinal) || canonical.StartsWith("/private/tmp/", StringComparison.Ordinal))
+                ? canonical["/private".Length..]
+                : shadow;
+            await File.WriteAllTextAsync(Path.Combine(savedPath, "candidate.txt"), "retained changes");
+            Assert.True(await git.CommitAsync(savedPath, "save unfinished changes"));
+            var savedCommit = await git.GetHeadHashAsync(savedPath);
+
+            var sessions = new Mock<ISessionDirectory>();
+            sessions.Setup(s => s.FindAsync("session", It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new SessionRecord("session", "user", workspace));
+            var payload = new JObject
+            {
+                ["sessionId"] = "session",
+                ["userId"] = "user",
+                ["mainWorkspacePath"] = workspace,
+                ["workspacePath"] = savedPath,
+                ["shadowWorktreePath"] = savedPath,
+                ["worktreeRetained"] = true
+            };
+            var job = new BackgroundJob
+            {
+                JobId = "shadow-retry",
+                JobType = "ForgeWorker",
+                TaskId = taskId,
+                SessionId = "session",
+                Attempt = 1,
+                PayloadJson = payload.ToString()
+            };
+
+            var outcome = await WorkerExecutionPreflight.EvaluateAsync(sessions.Object, job, null, CancellationToken.None);
+
+            Assert.True(outcome.Allowed);
+            Assert.Equal(savedPath, (outcome.Payload ?? payload).Value<string>("shadowWorktreePath"));
+            Assert.Equal(savedCommit, await git.GetHeadHashAsync(savedPath));
+
+            if (!OperatingSystem.IsWindows())
+            {
+                var linkedPath = savedPath + "-link";
+                Directory.CreateSymbolicLink(linkedPath, savedPath);
+                try
+                {
+                    payload["shadowWorktreePath"] = linkedPath;
+                    payload["workspacePath"] = linkedPath;
+                    job.PayloadJson = payload.ToString();
+                    var linked = await WorkerExecutionPreflight.EvaluateAsync(sessions.Object, job, null, CancellationToken.None);
+
+                    Assert.True(linked.Allowed);
+                    Assert.NotNull(linked.Payload);
+                    Assert.Null(linked.Payload["shadowWorktreePath"]);
+                    Assert.Equal(workspace, linked.Payload.Value<string>("workspacePath"));
+                }
+                finally
+                {
+                    Directory.Delete(linkedPath);
+                }
+            }
+        }
+        finally
+        {
+            await git.RemoveShadowWorktreeAsync(workspace, taskId);
+            IsolationTestSupport.Cleanup(workspace);
+        }
+    }
+
+    [Theory]
+    [InlineData("{\"success\":false,\"detailCode\":\"recovery_exhausted\"}", false)]
+    [InlineData("{\"recoveryNeeded\":true}", false)]
+    [InlineData("{\"success\":true}", true)]
+    public void RetryFinalization_ResumesAnUnfinishedAttemptEvenWhenItsChangesWereCommitted(string previousResult, bool canFinalize)
+        => Assert.Equal(canFinalize, BackgroundJobRunner.CanFinalizeRetriedForgeArtifacts(
+            1, false, new string('a', 40), ["candidate.txt"], JObject.Parse(previousResult)));
+
+    [Theory]
+    [InlineData(BackgroundJobStatus.FailedRecoveryNeeded, 3, "ForgeWorker", 4)]
+    [InlineData(BackgroundJobStatus.FailedRecoveryNeeded, 3, "ExploreWorker", 3)]
+    [InlineData(BackgroundJobStatus.WaitingUser, 3, "ForgeWorker", 3)]
+    public async Task Resume_CountsOnlyANewForgeExecutionAsAnotherAttempt(
+        BackgroundJobStatus status, int originalAttempt, string type, int nextAttempt)
+    {
+        var job = new BackgroundJob
+        {
+            JobId = "resumed-job", JobType = type, Status = status, Attempt = originalAttempt,
+            ResultPayloadJson = """{"roundBudget":4,"totalRounds":4,"terminationReason":"MaxRoundsReached","inputTokens":54}"""
+        };
+        var store = new Mock<IJobStore>();
+        store.Setup(s => s.FindAsync(job.JobId, It.IsAny<CancellationToken>())).ReturnsAsync(job);
+        store.Setup(s => s.FindLatestCheckpointAsync(job.JobId, It.IsAny<CancellationToken>())).ReturnsAsync(new JobCheckpoint
+        {
+            JobId = job.JobId, PendingActionType = "UserConfirmation", ResumeToken = "resume"
+        });
+        JobTransition? transition = null;
+        store.Setup(s => s.ApplyTransitionsAsync(It.IsAny<IReadOnlyList<JobTransition>>(), It.IsAny<CancellationToken>()))
+            .Callback<IReadOnlyList<JobTransition>, CancellationToken>((items, _) => transition = Assert.Single(items))
+            .ReturnsAsync(1);
+        var service = new BackgroundJobService(
+            store.Object, Mock.Of<IOutboxSignal>(), Mock.Of<IBackgroundJobSignal>(), Mock.Of<IJobHotView>(),
+            Mock.Of<IKeyValueTextStore>(), Mock.Of<IJobEventLog>(), NullLogger<BackgroundJobService>.Instance);
+
+        Assert.Equal(BackgroundJobCommandResult.Success, await service.ResumeJobAsync(job.JobId, "resume", "{}"));
+        Assert.NotNull(transition);
+        Assert.Equal(originalAttempt, transition.ExpectedAttempt);
+        Assert.Equal(nextAttempt, transition.UpdatedJob.Attempt);
+        var previousRun = JObject.Parse(transition.Event.Payload)["previousForgeRun"];
+        Assert.Equal(nextAttempt == originalAttempt ? null : originalAttempt, previousRun?["attempt"]?.Value<int?>());
+        Assert.Equal(nextAttempt == originalAttempt ? null : 54, previousRun?["inputTokens"]?.Value<int?>());
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task Retry_RequiresAnAuthorizedReadableRepository_ThenRequeuesTheSameJob(bool ownershipFailure)
     {
-        var workspace = IsolationTestSupport.NewTempDir("ownership-retry");
+        var workspace = GitArtifactInspector.NormalizeWorktreeRoot(IsolationTestSupport.NewTempDir("ownership-retry"));
         try
         {
             var shadowPath = GitService.BuildShadowPath(workspace, "T1");

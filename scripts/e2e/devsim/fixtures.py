@@ -13,6 +13,7 @@ so a fixture restores in the network-less verification environment.
 """
 from __future__ import annotations
 
+import os
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -467,8 +468,8 @@ def known_fixture_names() -> list[str]:
     return sorted([*FIXTURES, *POLYGLOT_FIXTURES, *UPGRADE_FIXTURES])
 
 
-def _git(repo: Path, *args: str) -> None:
-    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True, encoding="utf-8")
+def _git(repo: Path, *args: str, env: dict[str, str] | None = None) -> None:
+    subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True, text=True, encoding="utf-8", env=env)
 
 
 def generate(name: str, destination: Path) -> Path:
@@ -504,7 +505,9 @@ def _generate_files(files: dict[str, str], destination: Path) -> Path:
     _git(destination, "config", "user.name", "devsim")
     _git(destination, "config", "user.email", "devsim@example.invalid")
     _git(destination, "add", ".")
-    _git(destination, "commit", "-q", "-m", "fixture baseline")
+    commit_date = "2026-01-01T00:00:00+00:00"
+    _git(destination, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "fixture baseline",
+         env={**os.environ, "GIT_AUTHOR_DATE": commit_date, "GIT_COMMITTER_DATE": commit_date})
     return destination
 
 

@@ -782,7 +782,7 @@ public static class CodexToolFunctionAdapterFactory
             },
             new AIFunctionFactoryOptions { Name = "hs_write", Description = description });
 
-    private static Dictionary<string, object?>? CreateHashlineRequestFromInput(object? request)
+    internal static Dictionary<string, object?>? CreateHashlineRequestFromInput(object? request)
     {
         if (request is null)
         {
