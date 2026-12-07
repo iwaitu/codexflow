@@ -5,6 +5,7 @@
 using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using CodexFlow.Core.Abstractions;
 using CodexFlow.Core.Agents;
 using CodexFlow.Core.Models;
@@ -72,38 +73,47 @@ internal sealed class ExecutorChatClientBridge : IChatClient
     }
 
     private static IReadOnlyList<ChatMessage> PrepareMessages(IEnumerable<ChatMessage> messages)
-        => HydrateVisualMessages(messages.Select(NormalizeToolArguments).ToArray(), AmbientTurnVisualAttachmentContext.Current);
+        => HydrateVisualMessages(messages.Select(NormalizeToolContent).ToArray(), AmbientTurnVisualAttachmentContext.Current);
 
-    private static ChatMessage NormalizeToolArguments(ChatMessage message)
+    internal static ChatMessage NormalizeToolContent(ChatMessage message)
     {
         List<AIContent>? contents = null;
         for (var i = 0; i < message.Contents.Count; i++)
         {
-            if (message.Contents[i] is not FunctionCallContent { Arguments: { Count: > 0 } arguments } call)
+            if (message.Contents[i] is FunctionCallContent { Arguments: { Count: > 0 } arguments } call)
             {
-                continue;
-            }
-
-            Dictionary<string, object?>? normalized = null;
-            foreach (var (name, value) in arguments)
-            {
-                // QRE expands JSON collections into CLR objects. Keep them as JSON on the model path
-                // so provider request construction does not need reflection metadata for those objects.
-                if (value is (object[] or IDictionary<string, object?>) &&
-                    ExternalToolArgumentJson.TryWriteElement(value, out var json))
+                Dictionary<string, object?>? normalized = null;
+                foreach (var (name, value) in arguments)
                 {
-                    (normalized ??= new(arguments, StringComparer.Ordinal))[name] = json;
+                    // QRE expands JSON collections into CLR objects. Keep them as JSON on the model path
+                    // so provider request construction does not need reflection metadata for those objects.
+                    if (ShouldNormalizeClrValue(value) &&
+                        ExternalToolArgumentJson.TryWriteElement(value, out var json))
+                    {
+                        (normalized ??= new(arguments, StringComparer.Ordinal))[name] = json;
+                    }
+                }
+
+                if (normalized is not null)
+                {
+                    (contents ??= [.. message.Contents])[i] = new FunctionCallContent(call.CallId, call.Name, normalized)
+                    {
+                        AdditionalProperties = call.AdditionalProperties,
+                        Exception = call.Exception,
+                        InformationalOnly = call.InformationalOnly,
+                        RawRepresentation = call.RawRepresentation
+                    };
                 }
             }
-
-            if (normalized is not null)
+            else if (message.Contents[i] is FunctionResultContent fnResult &&
+                     ShouldNormalizeClrValue(fnResult.Result) &&
+                     ExternalToolArgumentJson.TryWriteElement(fnResult.Result, out var resultJson))
             {
-                (contents ??= [.. message.Contents])[i] = new FunctionCallContent(call.CallId, call.Name, normalized)
+                (contents ??= [.. message.Contents])[i] = new FunctionResultContent(fnResult.CallId, resultJson)
                 {
-                    AdditionalProperties = call.AdditionalProperties,
-                    Exception = call.Exception,
-                    InformationalOnly = call.InformationalOnly,
-                    RawRepresentation = call.RawRepresentation
+                    AdditionalProperties = fnResult.AdditionalProperties,
+                    Exception = fnResult.Exception,
+                    RawRepresentation = fnResult.RawRepresentation
                 };
             }
         }
@@ -117,6 +127,9 @@ internal sealed class ExecutorChatClientBridge : IChatClient
         copy.Contents = contents;
         return copy;
     }
+
+    private static bool ShouldNormalizeClrValue(object? value)
+        => value is not (null or string or bool or byte or sbyte or short or ushort or int or uint or long or ulong or float or double or decimal or JsonElement or JsonNode);
 
     internal static IReadOnlyList<ChatMessage> HydrateVisualMessages(
         IReadOnlyList<ChatMessage> messages,

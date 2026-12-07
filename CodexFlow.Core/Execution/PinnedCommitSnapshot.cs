@@ -62,7 +62,7 @@ public static class PinnedCommitSnapshotBuilder
         }
 
         // This opt-in snapshot is only for a candidate check. Omitted blobs must never be requested from Git.
-        if (candidateSourceOnly) entries.RemoveAll(entry => ExcludedFromCandidate(entry.Path));
+        if (candidateSourceOnly) entries.RemoveAll(entry => IsExcludedFromCandidate(entry.Path));
         foreach (var e in entries)
         {
             if (e.Mode is not ("100644" or "100755") || e.Type != "blob")
@@ -120,7 +120,7 @@ public static class PinnedCommitSnapshotBuilder
 
     private sealed record TreeEntry(string Mode, string Type, string Oid, string Path);
 
-    private static bool ExcludedFromCandidate(string path)
+    internal static bool IsExcludedFromCandidate(string path)
     {
         if (WorkspacePath.IsProtected(path)) return true;
         foreach (var segment in path.Split('/'))

@@ -212,7 +212,25 @@ public sealed class DockerIsolatedExecutionService : IIsolatedExecutionService, 
         GuestGitInfo? guestGitInfo = null;
         try
         {
-            var cacheOptions = options.CandidateSourceOnly ? new IsolationOptions { NpmCacheHostPath = _options.NpmCacheHostPath } : _options;
+            var cacheOptions = options.CandidateSourceOnly
+                ? options.CandidateToolchain switch
+                {
+                    "dotnet" => new IsolationOptions
+                    {
+                        RestoreCacheHostPath = _options.RestoreCacheHostPath,
+                        RestoreOverlayRoot = _options.RestoreOverlayRoot
+                    },
+                    "node" => new IsolationOptions { NpmCacheHostPath = _options.NpmCacheHostPath },
+                    "python" => new IsolationOptions { PipWheelhouseHostPath = _options.PipWheelhouseHostPath },
+                    _ => new IsolationOptions
+                    {
+                        RestoreCacheHostPath = _options.RestoreCacheHostPath,
+                        RestoreOverlayRoot = _options.RestoreOverlayRoot,
+                        NpmCacheHostPath = _options.NpmCacheHostPath,
+                        PipWheelhouseHostPath = _options.PipWheelhouseHostPath
+                    }
+                }
+                : _options;
             var args = BuildCreateArgs(handle, options.CandidateSourceOnly ? imageId : options.Image!, context, cacheOptions, InstanceId, HostLabel, snapshot.TotalBytes, StoreId, options.GuestGit != GuestGitMode.None);
             if (options.CandidateSourceOnly) args = ["create", "--pull=never", .. args.Skip(1)];
             var create = await _docker.RunAsync(new DockerInvocation(args) { Timeout = TimeSpan.FromSeconds(60) }, ct).ConfigureAwait(false);

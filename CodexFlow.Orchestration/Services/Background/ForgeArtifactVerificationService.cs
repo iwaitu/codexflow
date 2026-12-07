@@ -546,8 +546,8 @@ public sealed class ForgeArtifactVerificationService(
                 root = workspace.GetString() ?? sessionRoot;
         }
         if (!Path.IsPathRooted(root) || !Directory.Exists(root)) return null;
-        var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
-        var fullSession = Path.TrimEndingDirectorySeparator(Path.GetFullPath(sessionRoot));
+        var fullRoot = GitArtifactInspector.NormalizeWorktreeRoot(root);
+        var fullSession = GitArtifactInspector.NormalizeWorktreeRoot(sessionRoot);
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
         // Reject reparse points in the repository's ancestry, including a substituted session directory.
         for (var directory = new DirectoryInfo(fullRoot); directory is not null; directory = directory.Parent)
@@ -557,7 +557,7 @@ public sealed class ForgeArtifactVerificationService(
         // Gateway can attach an explicitly selected local repository outside its session storage directory.
         // Authorize only the exact persisted project URL, never a path asserted solely by a worker payload.
         if (Uri.TryCreate(projectUrl, UriKind.Absolute, out var selectedProject) && selectedProject.IsFile &&
-            string.Equals(fullRoot, Path.TrimEndingDirectorySeparator(Path.GetFullPath(selectedProject.LocalPath)), comparison))
+            string.Equals(fullRoot, GitArtifactInspector.NormalizeWorktreeRoot(selectedProject.LocalPath), comparison))
             return fullRoot;
         // A retained shadow worktree can be the session root, but both paths must resolve to the same Git store.
         if (!Directory.Exists(Path.Combine(fullSession, ".git")) && !File.Exists(Path.Combine(fullSession, ".git"))) return null;

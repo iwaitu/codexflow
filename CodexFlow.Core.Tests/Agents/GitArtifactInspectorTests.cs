@@ -90,6 +90,15 @@ public sealed class GitArtifactInspectorTests
             Task<string?> Validate(ForgeArtifactManifest value, IReadOnlyList<ForgeArtifactManifest>? parents = null) =>
                 inspector.ValidateAsync(value, root, "u", "s", "j", 1, parents ?? []);
             Assert.Null(await Validate(manifest));
+            var top = (await Git(root, "rev-parse", "--show-toplevel")).Trim();
+            if (OperatingSystem.IsMacOS() &&
+                (top.StartsWith("/private/var/", StringComparison.Ordinal) || top.StartsWith("/private/tmp/", StringComparison.Ordinal)))
+            {
+                Assert.Null(await Validate(manifest with { WorktreePath = top["/private".Length..] }));
+            }
+            var subdirectory = Path.Combine(root, "subdirectory");
+            Directory.CreateDirectory(subdirectory);
+            Assert.Equal("ArtifactRootMismatch", await Validate(manifest with { WorktreePath = subdirectory }));
             Assert.Equal("RepositoryIdentityMismatch", await Validate(manifest with { RepositoryIdentity = "other" }));
             Assert.Equal("ArtifactOwnershipMismatch", await Validate(manifest with { Attempt = 0 }));
             Assert.Equal("ArtifactHeadChanged", await Validate(manifest with { HeadCommit = baseline }));
@@ -185,6 +194,67 @@ public sealed class GitArtifactInspectorTests
         {
             foreach (var file in Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)) File.SetAttributes(file, FileAttributes.Normal);
             Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
+    public async Task FindRegisteredWorktreeAsync_ReconcilesMacOsRootAliasesAndRejectsOtherDirectories()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "cf-wt-alias-" + Guid.NewGuid().ToString("N"));
+        var repo = Path.Combine(directory, "repo");
+        var retained = Path.Combine(directory, "retained");
+        var otherDir = Path.Combine(directory, "other");
+        var linkToOther = Path.Combine(directory, "link-to-other");
+        var linkToRetained = Path.Combine(directory, "link-to-retained");
+        Directory.CreateDirectory(repo);
+        Directory.CreateDirectory(otherDir);
+        try
+        {
+            await Git(repo, "init");
+            await Git(repo, "config", "user.name", "Artifact Test");
+            await Git(repo, "config", "user.email", "test@example.invalid");
+            await Git(repo, "commit", "--allow-empty", "-qm", "base");
+            await Git(repo, "worktree", "add", "--detach", retained);
+
+            var inspector = new GitArtifactInspector();
+            var direct = await inspector.FindRegisteredWorktreeAsync(repo, retained);
+            Assert.NotNull(direct);
+            Assert.False(direct!.Prunable);
+
+            if (OperatingSystem.IsMacOS())
+            {
+                var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(retained));
+                if (full.StartsWith("/var/", StringComparison.Ordinal) || full.StartsWith("/tmp/", StringComparison.Ordinal))
+                {
+                    var privatePath = "/private" + full;
+                    Assert.NotNull(await inspector.FindRegisteredWorktreeAsync(repo, full));
+                    Assert.NotNull(await inspector.FindRegisteredWorktreeAsync(repo, privatePath));
+                }
+                else if (full.StartsWith("/private/var/", StringComparison.Ordinal) || full.StartsWith("/private/tmp/", StringComparison.Ordinal))
+                {
+                    var aliasPath = full["/private".Length..];
+                    Assert.NotNull(await inspector.FindRegisteredWorktreeAsync(repo, full));
+                    Assert.NotNull(await inspector.FindRegisteredWorktreeAsync(repo, aliasPath));
+                }
+            }
+
+            Assert.Null(await inspector.FindRegisteredWorktreeAsync(repo, otherDir));
+            try
+            {
+                Directory.CreateSymbolicLink(linkToOther, otherDir);
+                Directory.CreateSymbolicLink(linkToRetained, retained);
+                Assert.Null(await inspector.FindRegisteredWorktreeAsync(repo, linkToOther));
+                Assert.Null(await inspector.FindRegisteredWorktreeAsync(repo, linkToRetained));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+            {
+                // Skip symlink sub-checks on environments without symlink privileges.
+            }
+        }
+        finally
+        {
+            foreach (var file in Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories)) File.SetAttributes(file, FileAttributes.Normal);
+            Directory.Delete(directory, true);
         }
     }
 

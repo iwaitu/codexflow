@@ -111,7 +111,7 @@ public static class LocalRepositoryAuthorization
         string fullRepository;
         try
         {
-            fullRepository = Path.TrimEndingDirectorySeparator(Path.GetFullPath(repositoryRoot));
+            fullRepository = GitArtifactInspector.NormalizeWorktreeRoot(repositoryRoot);
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {
@@ -162,7 +162,7 @@ public static class LocalRepositoryAuthorization
 
         try
         {
-            normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(sessionRoot));
+            normalized = GitArtifactInspector.NormalizeWorktreeRoot(sessionRoot);
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {
@@ -183,7 +183,7 @@ public static class LocalRepositoryAuthorization
 
         try
         {
-            normalized = Path.TrimEndingDirectorySeparator(Path.GetFullPath(entry));
+            normalized = GitArtifactInspector.NormalizeWorktreeRoot(entry);
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
         {
@@ -214,7 +214,7 @@ public static class LocalRepositoryAuthorization
     public static bool ContainsLink(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
-        return HasLinkInChain(Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)));
+        return HasLinkInChain(GitArtifactInspector.NormalizeWorktreeRoot(path));
     }
 
     private static bool HasLinkInChain(string fullPath)

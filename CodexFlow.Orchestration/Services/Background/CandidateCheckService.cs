@@ -29,7 +29,7 @@ public sealed class CandidateCheckService(IServiceScopeFactory scopes, IConfigur
 
     public static void Project(BackgroundJobDto view, JobViewSnapshot job)
     {
-        if (job.StatusCode is not BackgroundJobStatus.Failed || !IsForge(job.JobType)) return;
+        if (!IsCandidateEligibleStatus(job.StatusCode) || !IsForge(job.JobType)) return;
         var result = Parse(job.ResultPayloadJson);
         view.CandidateCommit = CandidateCommit(result, job.Attempt);
         view.CandidateCheck = ReadReceipt(result, job.Attempt, view.CandidateCommit);
@@ -49,7 +49,7 @@ public sealed class CandidateCheckService(IServiceScopeFactory scopes, IConfigur
             if (job is null || job.SessionId != request.SessionId) return (404, null);
             var result = Parse(job.ResultPayloadJson);
             var commit = CandidateCommit(result, job.Attempt);
-            if (job.Status != BackgroundJobStatus.Failed || !IsForge(job.JobType) || job.Attempt != request.ExpectedAttempt ||
+            if (!IsCandidateEligibleStatus(job.Status) || !IsForge(job.JobType) || job.Attempt != request.ExpectedAttempt ||
                 commit is null || commit != request.ExpectedCommit) return (409, null);
             var current = ReadReceipt(result, job.Attempt, commit);
             if (current is not null && (current.Status is not ("failed" or "interrupted") ||
@@ -58,8 +58,8 @@ public sealed class CandidateCheckService(IServiceScopeFactory scopes, IConfigur
             var payload = Parse(job.PayloadJson);
             var baseline = payload?["taskBaseCommit"]?.ToString();
             var retainedPath = result!["worktreePath"]?.ToString();
-            if (payload?["userId"]?.ToString() != userId || payload["sessionId"]?.ToString() != request.SessionId ||
-                string.IsNullOrWhiteSpace(job.TaskId) || payload["taskId"]?.ToString() != job.TaskId || !PinnedCommitSnapshotBuilder.IsFullCommitId(baseline) ||
+            if (payload is null || payload["userId"]?.ToString() != userId || payload["sessionId"]?.ToString() != request.SessionId ||
+                !HasMatchingTaskIdentity(job.TaskId, payload) || !PinnedCommitSnapshotBuilder.IsFullCommitId(baseline) ||
                 string.IsNullOrEmpty(retainedPath) || !Path.IsPathFullyQualified(retainedPath)) return (409, null);
             var inspector = new GitArtifactInspector();
             var runtime = sp.GetService<ISessionStore>() is { } sessionStore ? await sessionStore.GetSessionAsync(request.SessionId, ct) : null;
@@ -70,7 +70,8 @@ public sealed class CandidateCheckService(IServiceScopeFactory scopes, IConfigur
                 repo = await ForgeArtifactVerificationService.ResolveAuthorizedRepositoryAsync(session.WorkspacePath,
                     runtime?.ProjectUrl?.AbsoluteUri ?? session.ProjectUrl, job.PayloadJson, inspector, ct);
                 if (repo is null || !LocalRepositoryAuthorization.Evaluate(repo, session.WorkspacePath, config).Allowed ||
-                    await inspector.FindRegisteredWorktreeAsync(repo, retainedPath, ct) is not { Prunable: false } ||
+                    await inspector.FindRegisteredWorktreeAsync(repo, retainedPath, ct) is not { Prunable: false } registered ||
+                    !Directory.Exists(registered.Path) || LocalRepositoryAuthorization.ContainsLink(retainedPath) ||
                     !await inspector.IsAncestorAsync(repo, baseline!, commit, ct)) return (409, null);
             }
             catch (Exception ex) when (ex is IOException or InvalidOperationException or System.ComponentModel.Win32Exception or
@@ -83,7 +84,7 @@ public sealed class CandidateCheckService(IServiceScopeFactory scopes, IConfigur
             var receipt = new CandidateCheckReceipt("candidate-check:" + Guid.NewGuid().ToString("N"), job.Attempt,
                 commit, "working", "preparing", [], null, null, DateTimeOffset.UtcNow, null);
             if (!await SaveAsync(sp, job, result, receipt, ct)) return (409, null);
-            var operation = RunAsync(job, repo, receipt, host.ApplicationStopping);
+            var operation = RunAsync(job, repo, baseline!, receipt, host.ApplicationStopping);
             running[receipt.OperationId] = operation;
             _ = ObserveAsync(receipt.OperationId, operation);
             return (200, receipt);
@@ -116,7 +117,7 @@ public sealed class CandidateCheckService(IServiceScopeFactory scopes, IConfigur
 
     public Task StopAsync(CancellationToken ct) => Task.WhenAll(running.Values).WaitAsync(ct);
 
-    private async Task RunAsync(BackgroundJob source, string repo, CandidateCheckReceipt check, CancellationToken stopping)
+    private async Task RunAsync(BackgroundJob source, string repo, string baseline, CandidateCheckReceipt check, CancellationToken stopping)
     {
         using var scope = scopes.CreateScope();
         var sp = scope.ServiceProvider;
@@ -136,44 +137,126 @@ public sealed class CandidateCheckService(IServiceScopeFactory scopes, IConfigur
 
         async Task<string?> ExecuteAsync()
         {
+            var inspector = new GitArtifactInspector();
+            var toolchain = await ResolveCandidateToolchainAsync(inspector, repo, baseline, check.Commit, ct);
+            if (toolchain is null) return "UnsupportedCandidateProjectType";
+
             var isolation = sp.GetRequiredService<IOptionsMonitor<IsolationOptions>>().CurrentValue;
+            var context = new TrustedExecutionContext {
+                UserId = Parse(source.PayloadJson)!["userId"]!.GetValue<string>(), SessionId = source.SessionId!,
+                JobId = source.JobId, AttemptId = check.OperationId,
+                TaskId = string.IsNullOrWhiteSpace(source.TaskId) ? source.JobId : source.TaskId,
+                WorkspaceRoot = repo, BaseCommit = check.Commit, Scope = ExportScope.Empty,
+                ScopeHash = TrustedExecutionContextFactory.ComputeScopeHash(ExportScope.Empty),
+                Deadline = DateTimeOffset.UtcNow.AddMinutes(20), Limits = isolation.Limits
+            };
+
+            return toolchain switch
+            {
+                "dotnet" => await RunDotNetAsync(isolation, context),
+                "node" => await RunNodeAsync(isolation, context),
+                "python" => await RunPythonAsync(isolation, context),
+                _ => "UnsupportedCandidateProjectType"
+            };
+        }
+
+        async Task<string?> RunDotNetAsync(IsolationOptions isolation, TrustedExecutionContext context)
+        {
+            var image = FirstNonEmpty(
+                config["ArtifactVerification:Image"],
+                isolation.ExecutableImages.GetValueOrDefault("dotnet"),
+                isolation.CommandImage);
+            if (string.IsNullOrWhiteSpace(image)) return "DotNetImageNotConfigured";
+            if (!string.IsNullOrWhiteSpace(isolation.RestoreCacheHostPath) && !Directory.Exists(isolation.RestoreCacheHostPath))
+                return "OfflineNuGetCacheUnavailable";
+
+            var hasNuGetCache = (!string.IsNullOrWhiteSpace(isolation.RestoreCacheHostPath) && Directory.Exists(isolation.RestoreCacheHostPath)) ||
+                RestoreOverlayLocator.Resolve(isolation.RestoreOverlayRoot, source.SessionId) is not null;
+
+            var opened = await sp.GetRequiredService<DockerIsolatedExecutionService>().OpenSessionAsync(
+                context, new(image, PinToBaseCommit: true) { CandidateSourceOnly = true, CandidateToolchain = "dotnet" }, ct);
+            if (!opened.Decision.IsAllowed || opened.Session is null) return opened.Decision.ReasonCode;
+            await using var container = opened.Session;
+            var runner = CreateRunner(container);
+            var failure = await new DotNetProjectVerifier().VerifyAsync(runner, ct);
+            if (runner.Receipt.TestsPassed || runner.Receipt.TestCount > 0)
+                check = check with { TestCount = runner.Receipt.TestCount };
+            if (failure == "ArtifactRestoreFailed" && !hasNuGetCache) return "OfflineNuGetCacheUnavailable";
+            return failure;
+        }
+
+        async Task<string?> RunNodeAsync(IsolationOptions isolation, TrustedExecutionContext context)
+        {
             var image = config["ArtifactVerification:NodeImage"] ?? isolation.ExecutableImages.GetValueOrDefault("npm");
             if (string.IsNullOrWhiteSpace(image)) return "NodeImageNotConfigured";
             var cache = isolation.NpmCacheHostPath;
             if (string.IsNullOrWhiteSpace(cache) || !Directory.Exists(cache)) return "OfflineNpmCacheUnavailable";
-            var context = new TrustedExecutionContext {
-                UserId = Parse(source.PayloadJson)!["userId"]!.GetValue<string>(), SessionId = source.SessionId!,
-                JobId = source.JobId, AttemptId = check.OperationId, TaskId = source.TaskId!, WorkspaceRoot = repo,
-                BaseCommit = check.Commit, Scope = ExportScope.Empty, ScopeHash = TrustedExecutionContextFactory.ComputeScopeHash(ExportScope.Empty),
-                Deadline = DateTimeOffset.UtcNow.AddMinutes(20), Limits = isolation.Limits
-            };
             var opened = await sp.GetRequiredService<DockerIsolatedExecutionService>().OpenSessionAsync(
-                context, new(image, PinToBaseCommit: true) { CandidateSourceOnly = true }, ct);
+                context, new(image, PinToBaseCommit: true) { CandidateSourceOnly = true, CandidateToolchain = "node" }, ct);
             if (!opened.Decision.IsAllowed || opened.Session is null) return opened.Decision.ReasonCode;
             await using var container = opened.Session;
-            var runner = new VerificationStageRunner(container, new(), source.JobId, null);
-            var restore = await StageAsync("restore", NodeArtifactVerificationCommands.Restore());
+            var runner = CreateRunner(container);
+            var restore = await runner.RunAsync("restore", NodeArtifactVerificationCommands.Restore(), ct);
             if (!VerificationStageRunner.Succeeded(restore)) return "OfflineNpmRestoreFailed";
-            var tests = await StageAsync("test", ["npm", "test"]);
+            var tests = await runner.RunAsync("test", ["npm", "test"], ct);
             var tap = tests.Stdout.IndexOf("TAP version 13", StringComparison.Ordinal);
             var count = 0;
             var evidence = tap >= 0 && TestEvidence.TryAcceptNodeTap(Encoding.UTF8.GetBytes(tests.Stdout[tap..]), out count);
             if (evidence) check = check with { TestCount = count };
-            var build = await StageAsync("build", ["npm", "run", "build"]);
+            var build = await runner.RunAsync("build", ["npm", "run", "build"], ct);
             if (!VerificationStageRunner.Succeeded(tests)) return "NodeTestsFailed";
             if (!evidence) return "NodeTestEvidenceMissing";
             return VerificationStageRunner.Succeeded(build) ? null : "NodeBuildFailed";
+        }
 
-            async Task<IsolatedCommandResult> StageAsync(string stage, string[] args)
-            {
-                check = check with { Stage = stage };
-                if (!await UpdateAsync(ct)) throw new InvalidOperationException("Candidate was replaced before stage execution.");
-                var r = await runner.RunAsync(stage, args, ct);
-                var command = runner.Receipt.Commands[^1];
-                check = check with { ImageId = runner.Receipt.VerificationImageId, Stages = [..check.Stages,
-                    new CandidateCheckStage(stage, r.ExitCode, VerificationStageRunner.Succeeded(r), command.OutputHash)] };
-                return r;
-            }
+        async Task<string?> RunPythonAsync(IsolationOptions isolation, TrustedExecutionContext context)
+        {
+            var image = FirstNonEmpty(
+                config["ArtifactVerification:PythonImage"],
+                isolation.ExecutableImages.GetValueOrDefault("python3"),
+                isolation.ExecutableImages.GetValueOrDefault("python"));
+            if (string.IsNullOrWhiteSpace(image)) return "PythonImageNotConfigured";
+            var cache = isolation.PipWheelhouseHostPath;
+            if (string.IsNullOrWhiteSpace(cache) || !Directory.Exists(cache)) return "OfflinePipWheelhouseUnavailable";
+
+            var opened = await sp.GetRequiredService<DockerIsolatedExecutionService>().OpenSessionAsync(
+                context, new(image, PinToBaseCommit: true) { CandidateSourceOnly = true, CandidateToolchain = "python" }, ct);
+            if (!opened.Decision.IsAllowed || opened.Session is null) return opened.Decision.ReasonCode;
+            await using var container = opened.Session;
+            var runner = CreateRunner(container);
+            var failure = await new PythonProjectVerifier().VerifyAsync(runner, ct);
+            if (runner.Receipt.TestsPassed || runner.Receipt.TestCount > 0)
+                check = check with { TestCount = runner.Receipt.TestCount };
+            return failure;
+        }
+
+        VerificationStageRunner CreateRunner(IIsolatedExecutionSession container)
+        {
+            VerificationStageRunner? runner = null;
+            runner = new VerificationStageRunner(
+                container,
+                new(),
+                source.JobId,
+                logger,
+                async (stage, token) =>
+                {
+                    check = check with { Stage = stage };
+                    if (!await UpdateAsync(token)) throw new InvalidOperationException("Candidate was replaced before stage execution.");
+                },
+                (stage, result, evidence, _) =>
+                {
+                    check = check with
+                    {
+                        ImageId = runner!.Receipt.VerificationImageId,
+                        Stages =
+                        [
+                            ..check.Stages,
+                            new CandidateCheckStage(stage, result.ExitCode, VerificationStageRunner.Succeeded(result), evidence.OutputHash)
+                        ]
+                    };
+                    return Task.CompletedTask;
+                });
+            return runner;
         }
 
         async Task<bool> UpdateAsync(CancellationToken token)
@@ -211,7 +294,92 @@ public sealed class CandidateCheckService(IServiceScopeFactory scopes, IConfigur
         return true;
     }
 
+    private static readonly string[] PythonProjectMarkers = ["pyproject.toml", "requirements.txt", "setup.py", "setup.cfg"];
+
+    private static bool IsCandidateEligibleStatus(BackgroundJobStatus status)
+        => status is BackgroundJobStatus.Failed or BackgroundJobStatus.FailedRecoveryNeeded;
+
     private static bool IsForge(string kind) => WorkerJobTypes.TryResolveWorkerType(kind, out var type) && type == CodexFlow.Core.Protocols.WorkerType.Forge;
+
+    private static bool HasMatchingTaskIdentity(string? jobTaskId, JsonObject payload)
+    {
+        if (jobTaskId is { Length: > 0 } && string.IsNullOrWhiteSpace(jobTaskId)) return false;
+        string? payloadTaskId = null;
+        if (payload.TryGetPropertyValue("taskId", out var node) && node is not null)
+        {
+            if (node is not JsonValue value || !value.TryGetValue<string>(out payloadTaskId)) return false;
+            if (payloadTaskId is { Length: > 0 } && string.IsNullOrWhiteSpace(payloadTaskId)) return false;
+        }
+
+        var normalizedJobTask = string.IsNullOrEmpty(jobTaskId) ? null : jobTaskId;
+        var normalizedPayloadTask = string.IsNullOrEmpty(payloadTaskId) ? null : payloadTaskId;
+        return string.Equals(normalizedJobTask, normalizedPayloadTask, StringComparison.Ordinal);
+    }
+
+    private static async Task<string?> ResolveCandidateToolchainAsync(
+        GitArtifactInspector inspector, string repo, string baseline, string commit, CancellationToken ct)
+    {
+        var treePaths = (await inspector.ListTreePathsAsync(repo, commit, ct))
+            .Where(path => !PinnedCommitSnapshotBuilder.IsExcludedFromCandidate(path))
+            .ToArray();
+        var hasDotNet = treePaths.Any(path =>
+            (path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) ||
+             path.EndsWith(".fsproj", StringComparison.OrdinalIgnoreCase) ||
+             path.EndsWith(".vbproj", StringComparison.OrdinalIgnoreCase)) &&
+            WorkspacePath.TryNormalizeStrict(path, out _, out _));
+        var hasNode = treePaths.Any(path => string.Equals(path, NodeArtifactVerificationCommands.Project, StringComparison.Ordinal));
+        var hasPython = treePaths.Any(path => PythonProjectMarkers.Contains(path, StringComparer.Ordinal));
+
+        if (hasDotNet && hasNode)
+        {
+            var changed = await inspector.GetChangedPathsAsync(repo, baseline, commit, ct);
+            if (changed.Count > 0 && !changed.Any(IsDotNetChangedPath) && changed.Any(IsNodeChangedPath))
+            {
+                return "node";
+            }
+
+            return "dotnet";
+        }
+
+        if (hasDotNet) return "dotnet";
+        if (hasNode) return "node";
+        if (hasPython) return "python";
+        return null;
+    }
+
+    private static bool IsDotNetChangedPath(string path)
+    {
+        var fileName = Path.GetFileName(path);
+        return path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase) ||
+               path.EndsWith(".fsproj", StringComparison.OrdinalIgnoreCase) ||
+               path.EndsWith(".vbproj", StringComparison.OrdinalIgnoreCase) ||
+               path.EndsWith(".cs", StringComparison.OrdinalIgnoreCase) ||
+               path.EndsWith(".fs", StringComparison.OrdinalIgnoreCase) ||
+               path.EndsWith(".vb", StringComparison.OrdinalIgnoreCase) ||
+               path.EndsWith(".sln", StringComparison.OrdinalIgnoreCase) ||
+               path.EndsWith(".slnx", StringComparison.OrdinalIgnoreCase) ||
+               path.EndsWith(".props", StringComparison.OrdinalIgnoreCase) ||
+               path.EndsWith(".targets", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(fileName, "nuget.config", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(fileName, "packages.lock.json", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(fileName, "global.json", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsNodeChangedPath(string path)
+    {
+        var fileName = Path.GetFileName(path);
+        return string.Equals(fileName, NodeArtifactVerificationCommands.Project, StringComparison.Ordinal) ||
+               string.Equals(fileName, "package-lock.json", StringComparison.Ordinal) ||
+               path.EndsWith(".js", StringComparison.OrdinalIgnoreCase) ||
+               path.EndsWith(".mjs", StringComparison.OrdinalIgnoreCase) ||
+               path.EndsWith(".cjs", StringComparison.OrdinalIgnoreCase) ||
+               path.EndsWith(".ts", StringComparison.OrdinalIgnoreCase) ||
+               path.EndsWith(".tsx", StringComparison.OrdinalIgnoreCase) ||
+               path.EndsWith(".jsx", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string? FirstNonEmpty(params string?[] values)
+        => values.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v));
     private static string? CandidateCommit(JsonObject? result, int attempt)
     {
         if (result?["worktreeRetained"]?.GetValueKind() != JsonValueKind.True || result["artifactManifest"] is not null ||

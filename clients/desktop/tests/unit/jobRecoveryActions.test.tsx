@@ -150,8 +150,15 @@ describe('job recovery from its original reply', () => {
 
   it.each([
     ['NodeImageNotConfigured', 'Node 复验镜像'],
+    ['DotNetImageNotConfigured', '.NET 复验镜像'],
     ['OfflineNpmCacheUnavailable', 'npm 离线缓存目录不可用'],
     ['OfflineNpmRestoreFailed', '补齐对应版本的 npm 缓存'],
+    ['OfflineNuGetCacheUnavailable', 'NuGet 离线缓存目录不可用'],
+    ['ArtifactRestoreFailed', '离线还原依赖失败'],
+    ['ArtifactBuildFailed', '构建命令失败'],
+    ['ArtifactTestsFailed', '测试命令未成功'],
+    ['ArtifactTestEvidenceMissing', 'TRX/JUnit'],
+    ['UnsupportedCandidateProjectType', '无法从候选提交中识别受支持的 .NET、Node 或 Python 项目'],
   ])('turns the persisted %s reason into a next step without changing the worker outcome', (reason, advice) => {
     const job = { ...failedJob, attempt: '3', candidateCheck: { ...working, status: 'failed', stage: 'finished', reason } };
     useAppStore.getState().setJobs([job]);
@@ -159,6 +166,33 @@ describe('job recovery from its original reply', () => {
     fireEvent.click(screen.getByRole('button', { name: /后台作业.*原作业受阻.*候选复验失败/ }));
     expect(screen.getByText(new RegExp(advice))).toBeVisible();
     expect(screen.queryByText(reason)).not.toBeInTheDocument();
+  });
+
+  it('displays .NET candidate check stages (restore, build, test) on a standalone Forge job', () => {
+    const standaloneDotNetJob: BackgroundJob = {
+      ...failedJob,
+      taskId: '',
+      displayTitle: 'Fix NuGet warnings',
+      candidateCheck: {
+        ...working,
+        status: 'passed',
+        stage: 'finished',
+        testCount: 199,
+        completedAtUtc: '2026-12-07T00:00:15Z',
+        stages: [
+          { name: 'restore', exitCode: 0, passed: true, outputSha256: 'restore-hash' },
+          { name: 'build', exitCode: 0, passed: true, outputSha256: 'build-hash' },
+          { name: 'test', exitCode: 0, passed: true, outputSha256: 'test-hash' },
+        ],
+      },
+    };
+    useAppStore.getState().setJobs([standaloneDotNetJob]);
+    render(<BackgroundJobCard jobIds={[standaloneDotNetJob.jobId!]} />);
+    const header = screen.getByRole('button', { name: /后台作业.*原作业受阻 · 候选复验通过（199 项测试）/ });
+    fireEvent.click(header);
+    expect(screen.getByText(/还原依赖.*通过.*退出码 0/)).toBeVisible();
+    expect(screen.getByText(/构建.*通过.*退出码 0/)).toBeVisible();
+    expect(screen.getByText(/测试.*通过.*退出码 0/)).toBeVisible();
   });
 
   it.each(['failed', 'interrupted'])('binds an explicit recheck of a %s receipt to the observed operation', async status => {

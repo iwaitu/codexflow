@@ -329,6 +329,7 @@ public sealed record IsolatedSessionOptions(
     GuestGitMode GuestGit = GuestGitMode.None)
 {
     public bool CandidateSourceOnly { get; init; }
+    public string? CandidateToolchain { get; init; }
 }
 
 public enum GuestGitMode

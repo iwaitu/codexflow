@@ -53,7 +53,7 @@ public sealed class GitArtifactInspector
                 !string.Equals(await GetRepositoryIdentityAsync(manifest.WorktreePath, ct).ConfigureAwait(false), trustedIdentity, StringComparison.Ordinal))
                 return "RepositoryIdentityMismatch";
             var top = (await GitAsync(manifest.WorktreePath, ["rev-parse", "--show-toplevel"], ct).ConfigureAwait(false)).Trim();
-            if (!string.Equals(Path.GetFullPath(top), Path.GetFullPath(manifest.WorktreePath),
+            if (!string.Equals(NormalizeWorktreeRoot(top), NormalizeWorktreeRoot(manifest.WorktreePath),
                     OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
                 return "ArtifactRootMismatch";
             var head = (await GitAsync(manifest.WorktreePath, ["rev-parse", "HEAD"], ct).ConfigureAwait(false)).Trim();
@@ -89,6 +89,25 @@ public sealed class GitArtifactInspector
         {
             return "ArtifactGitVerificationFailed";
         }
+    }
+
+    internal static string NormalizeWorktreeRoot(string path)
+    {
+        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        if (OperatingSystem.IsMacOS())
+        {
+            // Git resolves the system aliases used by macOS temporary directories. Only reconcile
+            // the fixed root aliases; an arbitrary link inside either tree must still fail the comparison.
+            foreach (var alias in new[] { "/var", "/tmp" })
+            {
+                if (full.StartsWith(alias + "/", StringComparison.Ordinal) &&
+                    Directory.ResolveLinkTarget(alias, returnFinalTarget: false)?.FullName == "/private" + alias)
+                {
+                    return "/private" + full;
+                }
+            }
+        }
+        return full;
     }
 
     /// <summary>
@@ -154,6 +173,21 @@ public sealed class GitArtifactInspector
         }
     }
 
+    internal async Task<IReadOnlyList<string>> ListTreePathsAsync(
+        string repository, string commit, CancellationToken ct = default)
+    {
+        if (!IsCommit(commit))
+        {
+            throw new ArgumentException("Revision must be a full commit identifier.", nameof(commit));
+        }
+
+        var output = await GitAsync(
+            repository,
+            ["ls-tree", "-r", "-z", "--full-tree", "--name-only", "--end-of-options", commit],
+            ct).ConfigureAwait(false);
+        return output.Split('\0', StringSplitOptions.RemoveEmptyEntries);
+    }
+
     internal async Task<IReadOnlyList<string>> GetChangedPathsAsync(
         string repository, string baseline, string head, CancellationToken ct)
     {
@@ -181,7 +215,7 @@ public sealed class GitArtifactInspector
 
         var output = await GitAsync(repositoryRoot, ["worktree", "list", "--porcelain", "-z"], ct).ConfigureAwait(false);
         var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        var wanted = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(worktreePath));
+        var wanted = NormalizeWorktreeRoot(worktreePath);
 
         string? path = null;
         string? branch = null;
@@ -195,7 +229,7 @@ public sealed class GitArtifactInspector
                 return null;
             }
 
-            var candidate = System.IO.Path.TrimEndingDirectorySeparator(System.IO.Path.GetFullPath(path));
+            var candidate = NormalizeWorktreeRoot(path);
             return string.Equals(candidate, wanted, comparison) ? new RegisteredWorktree(candidate, branch, prunable, locked) : null;
         }
 
