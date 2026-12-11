@@ -22,6 +22,8 @@ using CodexFlow.Local;
 using CodexFlow.Orchestration.Hosting;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Moq;
 using Xunit;
 
@@ -504,7 +506,7 @@ public sealed class DailyShellAndWorkModeTests : IDisposable
             return [new ChatResponseUpdate(ChatRole.Assistant, summary)];
         });
 
-        await using var host = await StartHostAsync(llm);
+        await using var host = await StartHostAsync(llm, runBackgroundServices: false);
         using var scope = host.Services.CreateScope();
         var chat = scope.ServiceProvider.GetRequiredService<CodexFlow.Application.IChatService>();
         var session = await chat.CreateSession(LocalUser.Id, "DevFailureCoord");
@@ -577,7 +579,7 @@ public sealed class DailyShellAndWorkModeTests : IDisposable
 
         var updatedJob = await jobs.FindAsync(job.JobId, TestContext.Current.CancellationToken);
         Assert.NotNull(updatedJob);
-        Assert.Contains(updatedJob!.Status, new[] { BackgroundJobStatus.Queued, BackgroundJobStatus.Running, BackgroundJobStatus.Completed });
+        Assert.Equal(BackgroundJobStatus.Queued, updatedJob!.Status);
         Assert.Equal(1, updatedJob.Attempt);
         Assert.Contains("先核对 Legacy.Core 传递依赖来源", updatedJob.PayloadJson, StringComparison.Ordinal);
 
@@ -700,7 +702,7 @@ public sealed class DailyShellAndWorkModeTests : IDisposable
         Assert.Equal(2, notice["attempt"]);
     }
 
-    private Task<P3TestHost> StartHostAsync(ILLMExecutor llmExecutor)
+    private Task<P3TestHost> StartHostAsync(ILLMExecutor llmExecutor, bool runBackgroundServices = true)
     {
         var globalSettings = Path.Combine(_root, "global-" + Guid.NewGuid().ToString("N"), "appsettings.json");
         return P3TestHost.StartAsync(
@@ -713,6 +715,10 @@ public sealed class DailyShellAndWorkModeTests : IDisposable
                 services.AddHttpClient();
                 services.AddSingleton(Mock.Of<IChatClient>());
                 services.AddCodexFlowRuntime(configuration);
+                if (!runBackgroundServices)
+                {
+                    services.RemoveAll<IHostedService>();
+                }
                 services.AddScoped<ILLMExecutor>(_ => llmExecutor);
             });
     }
