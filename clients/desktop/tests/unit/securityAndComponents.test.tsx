@@ -1374,11 +1374,20 @@ describe('Security boundary & MVP interactive cards', () => {
               jobType: 'ForgeWorker',
               status: 'Failed',
               resumeToken: 'rt-2',
-              failure: { message: '单测未通过', retryable: true },
+              failure: { code: 'transient_provider_failure', remedy: 'retry_as_is', message: '网络临时中断', retryable: true },
+            },
+            {
+              jobId: 'job-dev-blocked',
+              taskId: 'T-blocked',
+              jobType: 'ForgeWorker',
+              status: 'Failed',
+              failure: { code: 'worker_reported_blocked', remedy: 'retry_with_guidance', message: '单测未通过', retryable: true },
             },
           ]}
         />,
       );
+
+      expect(screen.getByText('失败详情已反馈至主会话，由主 Agent 协调调整步骤后重新派发。')).toBeVisible();
 
       await act(async () => {
         fireEvent.click(screen.getByText('取消作业'));

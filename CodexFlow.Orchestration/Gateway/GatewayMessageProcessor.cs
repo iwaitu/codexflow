@@ -62,6 +62,13 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<GatewayMessage, TurnPolicyBox> TurnPolicies = new();
     // How many times the dependency check has refused the plan of this message: the second refusal ends the model's attempts.
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<GatewayMessage, System.Runtime.CompilerServices.StrongBox<int>> PlanRefusals = new();
+    private const int MaxCoordinatorFailureAutoRetries = 2;
+    private sealed class FailureCoordinationState
+    {
+        public int RedispatchCount;
+        public bool MutatedJobOrPlan;
+    }
+    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<GatewayMessage, FailureCoordinationState> FailureCoordinationStates = new();
     private static readonly string[] GatewayDefaultDailyToolNames =
     [
         "web_search",
@@ -1382,20 +1389,62 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
     // TaskFailed — 后台任务执行失败
     // ═══════════════════════════════════════════════════════════════════
 
+    private static bool CanCoordinateTaskFailure(SessionPolicySnapshot policy)
+        => policy.WorkMode == SessionWorkMode.Development && !policy.PlanModeActive;
+
+    private static bool CanAutoRedispatchFailedTask(GatewayMessage message, SessionPolicySnapshot policy)
+    {
+        if (!CanCoordinateTaskFailure(policy) || message.Meta.Failure is { Retryable: false })
+        {
+            return false;
+        }
+
+        var usedRetries = message.Meta.ManualRetryCount ?? Math.Max(0, message.Meta.RetryCount);
+        var effectiveLimit = Math.Min(Math.Max(1, message.Meta.MaxRetries), MaxCoordinatorFailureAutoRetries);
+        return usedRetries < effectiveLimit;
+    }
+
+    private static bool IsTaskFailedAllowedToolName(string toolName, bool allowRedispatch)
+    {
+        if (toolName is "read_plan_file" or "write_plan_file" or "request_plan_approval"
+            or "ivilson_ls" or "ivilson_read" or "search_file_index" or "search_in_files"
+            or "analyze_project" or "list_workers")
+        {
+            return true;
+        }
+
+        return allowRedispatch && toolName is "retry_failed_task" or "continue_worker";
+    }
+
+    private async Task<bool> IsCurrentFailedAttemptAsync(GatewayMessage message, int expectedAttempt, CancellationToken ct)
+    {
+        if (message.Meta.JobId is not { Length: > 0 } jobId)
+        {
+            return true;
+        }
+
+        var current = await _jobStore.FindAsync(jobId, ct).ConfigureAwait(false);
+        return current is not null &&
+               current.SessionId == message.SessionId &&
+               current.TaskId == message.TaskId &&
+               current.Attempt == expectedAttempt &&
+               current.Status is BackgroundJobStatus.Failed or BackgroundJobStatus.FailedRecoveryNeeded or BackgroundJobStatus.Cancelled;
+    }
+
+    private async Task<bool> CanRedispatchFailureTargetAsync(GatewayMessage message, string jobId, CancellationToken ct)
+        => string.Equals(jobId, message.Meta.JobId, StringComparison.Ordinal) &&
+           await IsCurrentFailedAttemptAsync(message, message.Meta.OutcomeAttempt ?? message.Meta.RetryCount, ct).ConfigureAwait(false);
+
     private async Task ProcessTaskFailedAsync(GatewayMessage message, Func<GatewaySseEvent, ValueTask> emit, CancellationToken ct)
     {
         var retryCount = message.Meta.RetryCount;
         var maxRetries = Math.Max(1, message.Meta.MaxRetries);
         var failureCount = Math.Max(1, retryCount + 1);
+        var expectedAttempt = message.Meta.OutcomeAttempt ?? retryCount;
         var failureBoundary = BuildTaskFailureBoundary(message);
-        if (message.Meta.JobId is { Length: > 0 } jobId)
+        if (!await IsCurrentFailedAttemptAsync(message, expectedAttempt, ct).ConfigureAwait(false))
         {
-            var current = await _jobStore.FindAsync(jobId, ct).ConfigureAwait(false);
-            if (current is null || current.SessionId != message.SessionId || current.TaskId != message.TaskId || current.Attempt != (message.Meta.OutcomeAttempt ?? retryCount) ||
-                current.Status is not (BackgroundJobStatus.Failed or BackgroundJobStatus.FailedRecoveryNeeded or BackgroundJobStatus.Cancelled))
-            {
-                return;
-            }
+            return;
         }
 
         _logger.LogInformation(
@@ -1432,9 +1481,17 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
             message.Meta.TaskResultMessage,
             ct).ConfigureAwait(false);
 
+        var policy = ResolveEffectivePolicy(message, session);
+        var canCoordinateFailure = CanCoordinateTaskFailure(policy);
+        var canAutoRedispatch = CanAutoRedispatchFailedTask(message, policy);
+
         _toolRegistryBootstrapper.EnsureRegistered(_toolRegistry);
-        var gatewayTools = BuildGatewayTools(message, session, emit);
-        var failurePrompt = BuildTaskFailurePrompt(message);
+        var gatewayTools = canCoordinateFailure ? BuildGatewayTools(message, session, emit) : [];
+        var failurePrompt = BuildTaskFailurePrompt(
+            message,
+            canCoordinateFailure ? gatewayTools : null,
+            canCoordinateFailure,
+            canAutoRedispatch);
         var failure = message.Meta.Failure;
         var canRetry = (message.Meta.ManualRetryCount ?? failureCount) < maxRetries && (failure?.Retryable ?? true);
         var structuredFailureBlock = failure is null
@@ -1448,16 +1505,25 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
 
         await AppendConversationHistoryAsync(messages, message.SessionId, conversationId!, ct);
 
-        messages.Add(new ChatMessage(ChatRole.User,
-            $"""
-            [系统通知] 任务 {message.TaskId} 执行失败。
-            {WorkerTaskContext(message)}
-            {RetryDescription(message)}
-            {structuredFailureBlock}以下是 worker 通知信封。请依据宿主记录说明阻塞与恢复路径，并标明工作报告中未经核实的说法：
-            {CodexFlow.Core.Protocols.UntrustedText.Wrap("worker-notification", message.Content)}
-            """));
+        var userNotification = canCoordinateFailure
+            ? $"""
+              [系统通知] 任务 {message.TaskId} 执行失败（开发模式：由主会话协调恢复）。
+              {WorkerTaskContext(message)}
+              {RetryDescription(message)}
+              {structuredFailureBlock}以下是 worker 通知信封。请直接基于宿主失败记录、证据与计划状态协调处理（调整步骤指导并重新派发、修改计划并重新发起审批，或在确实需要用户决策/授权/环境处理时直接在主会话向用户说明选项与影响，不要让用户去后台作业面板点击重试）：
+              {CodexFlow.Core.Protocols.UntrustedText.Wrap("worker-notification", message.Content)}
+              """
+            : $"""
+              [系统通知] 任务 {message.TaskId} 执行失败。
+              {WorkerTaskContext(message)}
+              {RetryDescription(message)}
+              {structuredFailureBlock}以下是 worker 通知信封。请依据宿主记录说明阻塞与恢复路径，并标明工作报告中未经核实的说法：
+              {CodexFlow.Core.Protocols.UntrustedText.Wrap("worker-notification", message.Content)}
+              """;
 
-        var chatOptions = CreateGatewayChatOptions(message, session, emit);
+        messages.Add(new ChatMessage(ChatRole.User, userNotification));
+
+        var chatOptions = CreateGatewayChatOptions(gatewayTools, policy);
         var (answer, usedRuntime) = await StreamWithToolLoopAsync(
             messages,
             chatOptions,
@@ -1465,18 +1531,48 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
             session,
             emit,
             ct,
-            toolsEnabled: false);
+            requiredGatewayToolOverride: null,
+            toolsEnabled: canCoordinateFailure);
 
-        await _chatService.AddMessage(
+        var mutatedInTurn = FailureCoordinationStates.TryGetValue(message, out var coordState) && coordState.MutatedJobOrPlan;
+        if (!mutatedInTurn && !await IsCurrentFailedAttemptAsync(message, expectedAttempt, ct).ConfigureAwait(false))
+        {
+            return;
+        }
+
+        var summaryAttempt = expectedAttempt;
+        if (mutatedInTurn && message.Meta.JobId is { Length: > 0 } currentJobId)
+        {
+            var latestJob = await _jobStore.FindAsync(currentJobId, ct).ConfigureAwait(false);
+            if (latestJob != null)
+            {
+                summaryAttempt = latestJob.Attempt;
+            }
+        }
+
+        var savedId = await _chatService.AddWorkerCompletionAsync(
             message.UserId,
             conversationId!,
-            string.Empty,
             answer,
-            0,
-            "codex-v2",
-            "",
-            failureBoundary,
-            null);
+            failureBoundary);
+
+        if (message.Meta.JobId is { Length: > 0 } && !string.IsNullOrWhiteSpace(answer))
+        {
+            await emit(new GatewaySseEvent
+            {
+                Type = GatewaySseEventType.SystemMessage,
+                Payload = new Dictionary<string, object?>
+                {
+                    ["noticeType"] = "worker_failure_summary",
+                    ["messageId"] = (savedId ?? message.MessageId) + "_a",
+                    ["conversationId"] = conversationId,
+                    ["jobId"] = message.Meta.JobId,
+                    ["attempt"] = summaryAttempt,
+                    ["failedAtUtc"] = DateTimeOffset.UtcNow.ToString("O"),
+                    ["content"] = answer
+                }
+            });
+        }
 
         if (!usedRuntime)
         {
@@ -2807,6 +2903,33 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
             tools.Add(AIFunctionFactory.Create(
                 async (string job_id, string prompt, string? resume_token = null, CancellationToken ct = default) =>
                 {
+                    if (message.Source == GatewayMessageSource.TaskFailed)
+                    {
+                        if (!CanAutoRedispatchFailedTask(message, policy))
+                        {
+                            return WrapCodexToolResult(CodexToolResult.Error(
+                                "当前失败原因或重试预算不允许直接继续该作业。请改用 read_plan_file / write_plan_file / request_plan_approval 调整计划，或在主会话中向用户确认。"));
+                        }
+
+                        var coordState = FailureCoordinationStates.GetOrCreateValue(message);
+                        if (coordState.RedispatchCount >= 1)
+                        {
+                            return WrapCodexToolResult(CodexToolResult.Error(
+                                "本轮失败协调已重新派发过一次作业，请勿重复调用；请向用户说明已调整的步骤并等待后台结果。"));
+                        }
+
+                        if (!await CanRedispatchFailureTargetAsync(message, job_id, ct).ConfigureAwait(false))
+                        {
+                            return WrapCodexToolResult(CodexToolResult.Error("本轮失败协调只允许重新派发当前通知对应的失败作业。"));
+                        }
+
+                        if (string.IsNullOrWhiteSpace(prompt))
+                        {
+                            return WrapCodexToolResult(CodexToolResult.Error(
+                                "在失败协调回合中继续作业必须提供明确的修改后指令（prompt）。"));
+                        }
+                    }
+
                     var args = new Dictionary<string, object?>
                     {
                         ["session_id"] = message.SessionId,
@@ -2821,6 +2944,12 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
                     }
 
                     var result = await continueWorkerTool.ExecuteAsync(args, ct);
+                    if (message.Source == GatewayMessageSource.TaskFailed && result.Status == ToolResultStatus.Success)
+                    {
+                        var coordState = FailureCoordinationStates.GetOrCreateValue(message);
+                        coordState.RedispatchCount++;
+                        coordState.MutatedJobOrPlan = true;
+                    }
                     return WrapCodexToolResult(result);
                 },
                 new AIFunctionFactoryOptions { Name = "continue_worker", Description = continueWorkerTool.Description }));
@@ -2857,9 +2986,43 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
             tools.Add(AIFunctionFactory.Create(
                 async (string job_id, string? guidance = null, CancellationToken ct = default) =>
                 {
+                    if (message.Source == GatewayMessageSource.TaskFailed)
+                    {
+                        if (!CanAutoRedispatchFailedTask(message, policy))
+                        {
+                            return WrapCodexToolResult(CodexToolResult.Error(
+                                "当前失败原因或重试预算不允许直接重试该作业。请改用 read_plan_file / write_plan_file / request_plan_approval 调整计划，或在主会话中向用户确认。"));
+                        }
+
+                        var coordState = FailureCoordinationStates.GetOrCreateValue(message);
+                        if (coordState.RedispatchCount >= 1)
+                        {
+                            return WrapCodexToolResult(CodexToolResult.Error(
+                                "本轮失败协调已重新派发过一次作业，请勿重复调用；请向用户说明已调整的步骤并等待后台结果。"));
+                        }
+
+                        if (!await CanRedispatchFailureTargetAsync(message, job_id, ct).ConfigureAwait(false))
+                        {
+                            return WrapCodexToolResult(CodexToolResult.Error("本轮失败协调只允许重新派发当前通知对应的失败作业。"));
+                        }
+
+                        if (string.IsNullOrWhiteSpace(guidance) &&
+                            message.Meta.Failure?.Remedy != CodexFlow.Core.Protocols.JobFailureRemedy.RetryAsIs)
+                        {
+                            return WrapCodexToolResult(CodexToolResult.Error(
+                                "在失败协调回合中重新派发必须提供具体、修改后的步骤指导（guidance），不要原样重试；若需要修改计划步骤、写入范围或需用户决策，请使用 read_plan_file / write_plan_file / request_plan_approval 或在主会话中向用户确认。"));
+                        }
+                    }
+
                     var result = await retryFailedTaskTool.ExecuteAsync(
                         new Dictionary<string, object?> { ["job_id"] = job_id, ["guidance"] = guidance },
                         ct);
+                    if (message.Source == GatewayMessageSource.TaskFailed && result.Status == ToolResultStatus.Success)
+                    {
+                        var coordState = FailureCoordinationStates.GetOrCreateValue(message);
+                        coordState.RedispatchCount++;
+                        coordState.MutatedJobOrPlan = true;
+                    }
                     return WrapCodexToolResult(result);
                 },
                 new AIFunctionFactoryOptions { Name = "retry_failed_task", Description = retryFailedTaskTool.Description }));
@@ -2915,6 +3078,14 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
         else
         {
             tools.RemoveAll(static t => string.Equals(t.Name, "run_shell", StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (message.Source == GatewayMessageSource.TaskFailed)
+        {
+            var allowRedispatch = CanAutoRedispatchFailedTask(message, policy);
+            tools = tools
+                .Where(t => IsTaskFailedAllowedToolName(t.Name, allowRedispatch))
+                .ToList();
         }
 
         FullTextAuditLogger.Log(
@@ -3017,7 +3188,13 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
                         ["markdown"] = markdown
                     };
                     if (!string.IsNullOrWhiteSpace(plan_artifact_id)) args["plan_artifact_id"] = plan_artifact_id;
-                    return WrapCodexToolResult(await writePlanFileTool.ExecuteAsync(args, ct).ConfigureAwait(false));
+                    var result = await writePlanFileTool.ExecuteAsync(args, ct).ConfigureAwait(false);
+                    if (message.Source == GatewayMessageSource.TaskFailed &&
+                        result.Status is ToolResultStatus.Success or ToolResultStatus.PartialSuccess)
+                    {
+                        FailureCoordinationStates.GetOrCreateValue(message).MutatedJobOrPlan = true;
+                    }
+                    return WrapCodexToolResult(result);
                 },
                 new AIFunctionFactoryOptions { Name = "write_plan_file", Description = writePlanFileTool.Description }));
         }
@@ -3041,7 +3218,13 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
                 {
                     var args = new Dictionary<string, object?> { ["session_id"] = message.SessionId };
                     if (!string.IsNullOrWhiteSpace(plan_artifact_id)) args["plan_artifact_id"] = plan_artifact_id;
-                    return WrapCodexToolResult(await requestPlanApprovalTool.ExecuteAsync(args, ct).ConfigureAwait(false));
+                    var result = await requestPlanApprovalTool.ExecuteAsync(args, ct).ConfigureAwait(false);
+                    if (message.Source == GatewayMessageSource.TaskFailed &&
+                        result.Status is ToolResultStatus.Success or ToolResultStatus.PartialSuccess)
+                    {
+                        FailureCoordinationStates.GetOrCreateValue(message).MutatedJobOrPlan = true;
+                    }
+                    return WrapCodexToolResult(result);
                 },
                 new AIFunctionFactoryOptions { Name = "request_plan_approval", Description = requestPlanApprovalTool.Description }));
         }
@@ -3624,6 +3807,14 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
         {
             tools = tools
                 .Where(t => PlanSafeToolPolicy.IsToolNameAllowed(t.Name, policy.WorkMode))
+                .ToList();
+        }
+
+        if (message.Source == GatewayMessageSource.TaskFailed)
+        {
+            var allowRedispatch = CanAutoRedispatchFailedTask(message, policy);
+            tools = tools
+                .Where(t => IsTaskFailedAllowedToolName(t.Name, allowRedispatch))
                 .ToList();
         }
 
@@ -4464,7 +4655,7 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
         bool toolsEnabled = true)
     {
         var requiredGatewayTool = toolsEnabled
-            ? requiredGatewayToolOverride ?? DetectExplicitGatewayToolIntent(gatewayMessage)
+            ? requiredGatewayToolOverride ?? (gatewayMessage.Source == GatewayMessageSource.UserChat ? DetectExplicitGatewayToolIntent(gatewayMessage) : null)
             : null;
 
         // Phase 3: Runtime 路径 (渐进式迁移，通过环境变量控制)
@@ -5652,13 +5843,34 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
 
     private string BuildTaskFailurePrompt(
         GatewayMessage message,
-        IReadOnlyList<AIFunction>? gatewayTools = null)
+        IReadOnlyList<AIFunction>? gatewayTools = null,
+        bool canCoordinateFailure = false,
+        bool canAutoRedispatch = false)
     {
         var maxRetries = Math.Max(1, message.Meta.MaxRetries);
         var failureCount = Math.Max(1, message.Meta.RetryCount + 1);
         var retryState = message.Meta.ManualRetryCount.HasValue ? RetryDescription(message) : failureCount < maxRetries
             ? $"本次执行失败，目前是第 {failureCount}/{maxRetries} 次失败。"
             : $"已经达到重试上限，累计失败 {failureCount}/{maxRetries} 次。";
+
+        if (canCoordinateFailure)
+        {
+            var redispatchInstruction = canAutoRedispatch
+                ? "2. 若失败原因可以在当前已批准写入范围内通过修改步骤做法或执行指导解决，请立即调用 `retry_failed_task`（必须填写具体的 `guidance` 说明修改后的步骤做法，禁止原样重跑或留空）或 `continue_worker` 重新派发；随后向用户清晰汇报失败原因、已调整的步骤内容以及已重新派发的作业状态。"
+                : "2. 当前失败类别（如范围冲突、宿主判定或已达自动重试预算）不允许直接原样/同范围重跑，不要尝试调用重跑工具。";
+
+            var coordinatedPrompt = $@"你是 CodexFlow 的 AI 编程助手（开发模式主协调 Agent）。后台任务 {message.TaskId} {retryState}
+完整失败上下文、结构化记录与 worker 回执已直接送达主会话。由你在此主会话中统一协调恢复；禁止让用户前往后台作业面板点击“重试”或“继续执行”（用户直接点击重试只会重复同样的错误）。
+
+请按以下规则处理：
+1. 优先依据宿主记录的“失败的结构化记录”核实失败码、失败阶段、候选留存状态与检查回执；必要时可使用只读检索/计划工具核对，并将工作者自述中未经宿主核实的内容与宿主确认事实明确区分。
+{redispatchInstruction}
+3. 若失败源于计划步骤冲突、任务文件写入范围不足、依赖版本/离线缓存限制或指令本身矛盾（例如 `worker_reported_blocked` / `scope_violation` / `offline_restore_unavailable`）：先用 `read_plan_file` 查看当前计划；若在不违背用户约束的前提下可通过修改计划步骤或范围解决，直接用 `write_plan_file` 修改计划并调用 `request_plan_approval` 在主会话发起重新审批；若涉及用户约束冲突、许可证/替代方案取舍或宿主环境配置，直接在主会话完整说明阻塞事实与可行方案选项，等待用户决策。
+4. 在问题未解决或新版计划未获批准前，保持后续依赖任务阻塞，不得绕过审批。
+
+保持语气专业但友好，输出清晰、可执行的结论。";
+            return AppendGatewayToolCatalog(coordinatedPrompt, gatewayTools);
+        }
 
         if (message.Meta.Failure is { Retryable: false })
         {
@@ -5824,7 +6036,7 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
             QueryRuntimeDynamicContextRequest context,
             CancellationToken dynamicCt)
         {
-            if (!context.ToolCallsAllowed)
+            if (!context.ToolCallsAllowed || gatewayMessage.Source == GatewayMessageSource.TaskFailed)
             {
                 return null;
             }
@@ -5972,7 +6184,10 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
                 ? BuildGatewayToolCatalog(gatewayMessage, runtimeToolSession, emit, includeDeferred: true)
                 : Array.Empty<AIFunction>(),
             AvailableToolsProvider = runtimeToolsProvider,
-            RequiredToolContract = toolsEnabled && !runtimePolicy.PlanModeActive && runtimePolicy.WorkMode == SessionWorkMode.Development
+            RequiredToolContract = toolsEnabled &&
+                gatewayMessage.Source == GatewayMessageSource.UserChat &&
+                !runtimePolicy.PlanModeActive &&
+                runtimePolicy.WorkMode == SessionWorkMode.Development
                 ? BuildExplicitPlanToolContract(gatewayMessage.Content) ?? BuildRepositoryFetchToolContract(gatewayMessage.Content, llmSession.WorkspacePath)
                 : null,
             AvailableCodexTools = runtimeCodexTools,

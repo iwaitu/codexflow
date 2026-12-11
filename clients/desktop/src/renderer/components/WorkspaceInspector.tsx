@@ -88,7 +88,10 @@ export const WorkspaceInspector: React.FC<WorkspaceInspectorProps> = ({
   const panelRef = useRef<HTMLElement>(null);
   const drag = useRef<{ pointerId: number; x: number; width: number } | null>(null);
   const [width, setWidth] = useState(() => {
-    const saved = Number(localStorage.getItem(INSPECTOR_WIDTH_KEY));
+    const saved =
+      typeof window !== 'undefined' && typeof window.localStorage?.getItem === 'function'
+        ? Number(window.localStorage.getItem(INSPECTOR_WIDTH_KEY))
+        : NaN;
     return Number.isFinite(saved) && saved >= MIN_INSPECTOR_WIDTH ? saved : INITIAL_INSPECTOR_WIDTH;
   });
   const [maxWidth, setMaxWidth] = useState(Math.round(window.innerWidth * 0.46));
@@ -117,7 +120,9 @@ export const WorkspaceInspector: React.FC<WorkspaceInspectorProps> = ({
   }, [open]);
 
   useEffect(() => {
-    if (width >= MIN_INSPECTOR_WIDTH) localStorage.setItem(INSPECTOR_WIDTH_KEY, String(width));
+    if (width >= MIN_INSPECTOR_WIDTH && typeof window !== 'undefined' && typeof window.localStorage?.setItem === 'function') {
+      window.localStorage.setItem(INSPECTOR_WIDTH_KEY, String(width));
+    }
   }, [width]);
 
   const keepTerminal = Boolean(terminalWorkspaceKey && terminalWorkspacePath);
@@ -292,11 +297,13 @@ export const WorkspaceInspector: React.FC<WorkspaceInspectorProps> = ({
           <JobsPanel
             auth={auth}
             sessionId={sessionId}
+            workMode={workMode}
             jobs={jobs}
             verificationReceipts={verificationReceipts}
             executionBackend={executionBackend}
             onVerifyJob={onVerifyJob}
             onJobsMutated={onJobsMutated}
+            onReturnToChat={onClose}
           />
         )}
         {open && activeTab === 'browser' && (

@@ -7,9 +7,10 @@ import {
   RotateCcw,
   ShieldCheck,
 } from 'lucide-react';
-import { apiClient, type ApiAuthContext, type BackgroundJob, type VerificationReceipt } from '../lib/apiClient';
+import { apiClient, type ApiAuthContext, type BackgroundJob, type SessionWorkMode, type VerificationReceipt } from '../lib/apiClient';
+import { useI18n } from '../lib/i18n';
 import { useAppStore } from '../stores/useAppStore';
-import { hasWorkerRecovery } from '../stores/jobRecoveryActions';
+import { hasWorkerRecovery, isCoordinatorHandledFailure } from '../stores/jobRecoveryActions';
 import { JobActivity, JobFailureDetails } from './JobActivity';
 import { JobRecovery } from './JobRecovery';
 import { isUnverifiedWithoutIsolation, resolveJobVerificationKind, VerificationBadge } from './VerificationBadge';
@@ -17,11 +18,13 @@ import { isUnverifiedWithoutIsolation, resolveJobVerificationKind, VerificationB
 interface JobsPanelProps {
   auth: ApiAuthContext | null;
   sessionId: string | null;
+  workMode?: SessionWorkMode;
   jobs: BackgroundJob[];
   verificationReceipts: Record<string, VerificationReceipt>;
   executionBackend: string | null;
   onVerifyJob: (jobId: string) => Promise<void>;
   onJobsMutated: () => Promise<void>;
+  onReturnToChat?: () => void;
 }
 
 const CANCELLABLE_STATUSES = new Set(['Queued', 'Running', 'WaitingUser', 'Suspended']);
@@ -29,13 +32,18 @@ const CANCELLABLE_STATUSES = new Set(['Queued', 'Running', 'WaitingUser', 'Suspe
 export const JobsPanel: React.FC<JobsPanelProps> = ({
   auth,
   sessionId,
+  workMode,
   jobs,
   verificationReceipts,
   executionBackend,
   onVerifyJob,
   onJobsMutated,
+  onReturnToChat,
 }) => {
+  const { t } = useI18n();
   const workerMessage = useAppStore((state) => state.workerBar.message);
+  const storeWorkMode = useAppStore((state) => state.activeWorkMode);
+  const effectiveWorkMode = workMode ?? storeWorkMode;
   const [busyJobId, setBusyJobId] = useState<string | null>(null);
   const [continueTargetJobId, setContinueTargetJobId] = useState<string | null>(null);
   const [continuePrompt, setContinuePrompt] = useState('');
@@ -110,11 +118,21 @@ export const JobsPanel: React.FC<JobsPanelProps> = ({
             const isBusy = busyJobId === jobId;
 
             const canCancel = Boolean(auth && jobId && CANCELLABLE_STATUSES.has(status));
-            const canResume = Boolean(auth && jobId && (job.waitingUser || job.recoveryNeeded || status === 'WaitingUser'));
             const workerRecovery = hasWorkerRecovery(job);
-            const canRetry = Boolean(!workerRecovery && auth && jobId && status === 'Failed' && job.failure?.retryable !== false);
+            const coordinatorHandled = isCoordinatorHandledFailure(job, effectiveWorkMode);
+            const canResume = Boolean(
+              auth && jobId && (job.waitingUser || status === 'WaitingUser' || (!coordinatorHandled && job.recoveryNeeded)),
+            );
+            const canRetry = Boolean(
+              !workerRecovery && !coordinatorHandled && auth && jobId && status === 'Failed' && job.failure?.retryable !== false,
+            );
             const canContinue = Boolean(
-              !isRepair && !isReverification && auth && jobId && (status === 'Completed' || status === 'Failed' || status === 'Cancelled' || job.recoveryNeeded),
+              !isRepair &&
+                !isReverification &&
+                !(coordinatorHandled && (status === 'Failed' || status === 'FailedRecoveryNeeded')) &&
+                auth &&
+                jobId &&
+                (status === 'Completed' || status === 'Failed' || status === 'Cancelled' || job.recoveryNeeded),
             );
             const canVerify = Boolean(jobId && status === 'Completed' && job.jobType === 'ForgeWorker');
 
@@ -187,8 +205,26 @@ export const JobsPanel: React.FC<JobsPanelProps> = ({
                   </div>
                 )}
 
-                {workerRecovery && <div className="mt-2"><JobRecovery key={`${jobId}:${job.attempt}`} job={job} /></div>}
+                {workerRecovery && (
+                  <div className="mt-2">
+                    <JobRecovery key={`${jobId}:${job.attempt}`} job={job} workMode={effectiveWorkMode} />
+                  </div>
+                )}
+                {coordinatorHandled && !workerRecovery && (
+                  <p className="mt-2 rounded border border-indigo-500/30 bg-indigo-950/30 px-2 py-1.5 text-[11px] text-indigo-200">
+                    {t('jobs.coordinatorHandledNotice')}
+                  </p>
+                )}
                 <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                  {coordinatorHandled && onReturnToChat && (
+                    <button
+                      type="button"
+                      onClick={onReturnToChat}
+                      className="inline-flex items-center gap-1 rounded border border-indigo-500/40 bg-indigo-500/15 px-2 py-1 text-[11px] text-indigo-200 hover:bg-indigo-500/25"
+                    >
+                      {t('jobs.returnToChat')}
+                    </button>
+                  )}
                   {canCancel && (
                     <button
                       type="button"

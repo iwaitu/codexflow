@@ -121,7 +121,7 @@ chmod +x CodexFlow-Desktop-*-linux-x64.AppImage
 
 | 依赖 | 用途 |
 | --- | --- |
-| .NET 10 SDK | 构建和运行后端。`global.json` 指定 `10.0.401`，允许使用同系列较新补丁版本。 |
+| .NET 10 SDK | 构建和运行后端。`global.json` 指定 `10.0.405`，允许使用同系列较新补丁版本。 |
 | Node.js 22 与 npm | 安装和运行桌面端；客户端 CI 同样使用 Node 22。 |
 | Git | 拉取源码及进行仓库相关操作。 |
 | 兼容的模型接口 | AI 对话和生成需要；模型设置接受 `ChatCompletions` 与 `Responses`。 |

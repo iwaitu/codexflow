@@ -212,7 +212,7 @@ jobs:
           aot_args=()
           case "${{ matrix.rid }}" in
             osx-arm64|linux-x64)
-              aot_args=(-p:PublishAot=true -p:RuntimeFrameworkVersion=10.0.15 -p:TrimmerSingleWarn=false
+              aot_args=(-p:PublishAot=true -p:RuntimeFrameworkVersion=10.0.16 -p:TrimmerSingleWarn=false
                         -p:TreatWarningsAsErrors=true -p:ILLinkTreatWarningsAsErrors=true -warnaserror)
               ;;
           esac

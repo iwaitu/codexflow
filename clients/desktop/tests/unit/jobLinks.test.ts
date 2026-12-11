@@ -102,6 +102,53 @@ describe('background job links', () => {
     expect(useAppStore.getState().messages.at(-1)).toMatchObject({ id: summary.messageId, role: 'assistant', content: summary.content });
   });
 
+  it('shows a saved worker failure summary once in its own conversation and refreshes jobs and plan', () => {
+    const store = useAppStore.getState();
+    store.startNewConversation('work');
+    useAppStore.setState({
+      activeSessionId: 'work',
+      connection: { ...useAppStore.getInitialState().connection!, status: 'ready', baseUrl: 'http://localhost', accessToken: 'test' },
+    });
+    const listJobsSpy = vi.spyOn(apiClient, 'listJobs').mockResolvedValue([{ jobId: job, status: 'Queued', attempt: 1 }]);
+    const getPlanSpy = vi.spyOn(apiClient, 'getPlan').mockResolvedValue({
+      planArtifactId: 'plan-1',
+      version: '1',
+      markdownHash: 'markdown',
+      status: 'ReadyForApproval',
+      goal: 'Adjust step',
+      markdown: '# Plan',
+      tasks: [],
+      hostRefusal: null,
+      updatedAtUtc: '2026-12-10T00:00:00Z',
+    });
+    store.setJobs([{ jobId: job, status: 'Queued', attempt: 1 }]);
+    store.appendOptimisticUserMessage('正在处理另一项请求');
+    send('content', { content: '前台回复' });
+
+    const outcome = { outcomeJobId: job, outcomeConversationId: 'work', outcomeSummaryOnly: true };
+    send('content', { ...outcome, content: '尚未保存的失败协调片段' });
+    send('done', outcome);
+    const summary = {
+      ...outcome,
+      noticeType: 'worker_failure_summary',
+      jobId: job,
+      attempt: 1,
+      messageId: 'persisted-failure_a',
+      content: '已调整任务步骤并重新派发后台作业。',
+    };
+    send('system_message', { ...summary, conversationId: 'other' });
+    send('system_message', { ...summary, attempt: 0, messageId: 'stale-failure_a', conversationId: 'work' });
+    expect(useAppStore.getState().messages).toHaveLength(1);
+    send('system_message', { ...summary, conversationId: 'work' });
+    send('system_message', { ...summary, conversationId: 'work' });
+
+    expect(useAppStore.getState()).toMatchObject({ isTurnRunning: true, streamingContent: '前台回复' });
+    expect(useAppStore.getState().messages).toHaveLength(2);
+    expect(useAppStore.getState().messages.at(-1)).toMatchObject({ id: summary.messageId, role: 'assistant', content: summary.content });
+    expect(listJobsSpy).toHaveBeenCalled();
+    expect(getPlanSpy).toHaveBeenCalled();
+  });
+
   it('links the same job to two distinct turns and ignores a late batch before and after the second dispatch', () => {
     const store = useAppStore.getState();
     const nextBatch = 'jobs:ffffffffffffffffffffffffffffffff';

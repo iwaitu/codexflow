@@ -239,4 +239,109 @@ describe('job recovery from its original reply', () => {
     });
     expect(screen.getByRole('button', { name: /候选复验中/ })).toHaveAttribute('aria-expanded', 'false');
   });
+
+  it('hides manual retry/continue/check actions for Development failures with detailed failure info and triggers return to chat', () => {
+    const detailedFailureJob: BackgroundJob = {
+      ...failedJob,
+      manualRetryCount: 1,
+      a2aTask: {
+        id: 'worker-id:attempt:3',
+        contextId: 'session',
+        artifacts: [],
+        referenceTaskIds: [],
+        status: {
+          state: 'TASK_STATE_FAILED',
+          message: {
+            contextId: 'session',
+            messageId: 'msg-1',
+            role: 'ROLE_AGENT',
+            taskId: 'worker-id:attempt:3',
+            parts: [{ text: 'blocked' }],
+          },
+        },
+      },
+      failure: {
+        code: 'worker_reported_blocked',
+        kind: 'Quality',
+        remedy: 'retry_with_guidance',
+        retryable: true,
+        message: 'ForgeWorker 报告任务受阻：依赖版本受限',
+        evidence: ['工作者自己的说明：需要更换方案'],
+      },
+    };
+    const onReturnToChat = vi.fn();
+    useAppStore.getState().setJobs([detailedFailureJob]);
+
+    const { unmount } = render(
+      <>
+        <BackgroundJobCard jobIds={[detailedFailureJob.jobId!]} />
+        <JobsPanel
+          auth={auth}
+          sessionId="session"
+          workMode="Development"
+          jobs={[detailedFailureJob]}
+          verificationReceipts={{}}
+          executionBackend="Local"
+          onVerifyJob={vi.fn()}
+          onJobsMutated={vi.fn()}
+          onReturnToChat={onReturnToChat}
+        />
+      </>,
+    );
+
+    expect(screen.queryByRole('button', { name: '复验此提交' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /重试（剩余/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: /重试指导/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '继续执行' })).not.toBeInTheDocument();
+    expect(screen.getByText('失败详情已反馈至主会话，由主 Agent 协调调整步骤后重新派发。')).toBeVisible();
+    expect(screen.getByText('工作者执行回执')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '返回主会话' }));
+    expect(onReturnToChat).toHaveBeenCalledTimes(1);
+    unmount();
+
+    // Pure transient failures and Daily mode keep manual retry controls.
+    const transientJob: BackgroundJob = {
+      ...failedJob,
+      manualRetryCount: 1,
+      candidateCommit: null,
+      failure: {
+        code: 'provider_transport_failed',
+        kind: 'Transient',
+        remedy: 'retry_as_is',
+        retryable: true,
+        message: 'Upstream transport failed.',
+      },
+    };
+    useAppStore.getState().setJobs([transientJob]);
+    render(
+      <JobsPanel
+        auth={auth}
+        sessionId="session"
+        workMode="Development"
+        jobs={[transientJob]}
+        verificationReceipts={{}}
+        executionBackend="Local"
+        onVerifyJob={vi.fn()}
+        onJobsMutated={vi.fn()}
+      />,
+    );
+    expect(screen.getByRole('button', { name: '重试（剩余 2 次）' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '继续执行' })).toBeEnabled();
+
+    useAppStore.getState().setJobs([detailedFailureJob]);
+    render(
+      <JobsPanel
+        auth={auth}
+        sessionId="session"
+        workMode="Daily"
+        jobs={[detailedFailureJob]}
+        verificationReceipts={{}}
+        executionBackend="Local"
+        onVerifyJob={vi.fn()}
+        onJobsMutated={vi.fn()}
+      />,
+    );
+    expect(screen.getAllByRole('button', { name: /重试（剩余/ })).toHaveLength(2);
+  });
 });

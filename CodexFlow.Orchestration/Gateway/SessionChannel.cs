@@ -408,7 +408,8 @@ public sealed class SessionChannel : IAsyncDisposable
 
                 var outcomeJobId = message.Source is GatewayMessageSource.TaskCompleted or GatewayMessageSource.TaskFailed
                     ? message.Meta.JobId : null;
-                var outcomeSummaryOnly = outcomeJobId is not null && message.Source == GatewayMessageSource.TaskCompleted;
+                var outcomeSummaryOnly = outcomeJobId is not null &&
+                    message.Source is GatewayMessageSource.TaskCompleted or GatewayMessageSource.TaskFailed;
                 GatewaySseEvent PublishTurnEvent(GatewaySseEvent evt, bool captureTelemetry, bool completeTurn)
                 {
                     // Background coordinator replies may arrive while the desktop has an optimistic user turn.

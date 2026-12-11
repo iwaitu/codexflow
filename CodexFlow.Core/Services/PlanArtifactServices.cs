@@ -117,7 +117,8 @@ public sealed class WorkspacePlanFileService(IOptions<PlanningOptions> options) 
             artifact.Projection = null;
             artifact.PreviewProjectedMarkdownHash = null;
             artifact.ReplaceTasks(null);
-            if (artifact.Status is PlanArtifactStatus.ReadyToExecute or PlanArtifactStatus.Projecting)
+            if (artifact.Status is PlanArtifactStatus.ReadyToExecute or PlanArtifactStatus.Projecting
+                or PlanArtifactStatus.Approved or PlanArtifactStatus.Executing)
             {
                 artifact.Status = PlanArtifactStatus.Draft;
             }

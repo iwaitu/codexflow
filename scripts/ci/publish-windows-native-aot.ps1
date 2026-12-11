@@ -10,7 +10,7 @@ $publishDirectory = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPat
 $repository = Join-Path $PSScriptRoot '../..'
 $arguments = @('publish', 'CodexFlow.Local/CodexFlow.Local.csproj', '-c', 'Release', '-r', 'win-x64',
     '-m:1', '-nr:false', '-p:UseSharedCompilation=false',
-    '-p:PublishAot=true', '-p:RuntimeFrameworkVersion=10.0.15', '-p:TrimmerSingleWarn=false',
+    '-p:PublishAot=true', '-p:RuntimeFrameworkVersion=10.0.16', '-p:TrimmerSingleWarn=false',
     '-p:TreatWarningsAsErrors=true', '-p:ILLinkTreatWarningsAsErrors=true', '-warnaserror', '-o', $publishDirectory)
 
 if ($ArtifactsDirectory) {
