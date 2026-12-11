@@ -37,9 +37,9 @@ interface SidebarProps {
   onSelectSession: (sessionId: string) => void;
   onSelectConversation: (conversationId: string, sessionId?: string) => void;
   onCreateConversation?: (sessionId?: string) => Promise<void>;
-  onCreateSession: () => Promise<void>;
   onOpenDailyAssistant?: () => Promise<void>;
   onOpenFolder: () => Promise<void>;
+  onOpenDailyFolder: () => Promise<void>;
   onCloneRepository?: (url: string, path: string) => Promise<void>;
   onRenameSession: (sessionId: string, name: string) => Promise<void>;
   onArchiveSession: (sessionId: string) => Promise<void>;
@@ -66,9 +66,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectSession,
   onSelectConversation,
   onCreateConversation,
-  onCreateSession,
   onOpenDailyAssistant,
   onOpenFolder,
+  onOpenDailyFolder,
   onCloneRepository,
   onRenameSession,
   onArchiveSession,
@@ -257,21 +257,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
-            onClick={() => void onCreateSession()}
-            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-800 bg-slate-900 px-2.5 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-800"
+            disabled={!controlPlaneAvailable}
+            onClick={() => void onOpenDailyFolder()}
+            title={controlPlaneAvailable ? t('sidebar.openDailyFolder') : t('status.readonlyNoControl')}
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/20 disabled:opacity-40"
           >
-            <Plus className="h-3.5 w-3.5" />
-            {t('sidebar.newWorkspace')}
+            <FolderPlus className="h-3.5 w-3.5" />
+            {t('sidebar.dailyMode')}
           </button>
           <button
             type="button"
             disabled={!controlPlaneAvailable}
             onClick={() => void onOpenFolder()}
-            title={controlPlaneAvailable ? t('sidebar.openFolder') : t('status.readonlyNoControl')}
+            title={controlPlaneAvailable ? t('sidebar.openDevelopmentFolder') : t('status.readonlyNoControl')}
             className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600/90 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
           >
             <FolderPlus className="h-3.5 w-3.5" />
-            {t('sidebar.openFolder')}
+            {t('sidebar.developmentMode')}
           </button>
         </div>
         {onCloneRepository && (

@@ -1184,6 +1184,14 @@ public sealed class BrowserUseTests
             Assert.Equal(ToolResultStatus.Success, evalRes2.Status);
             Assert.Contains("3", evalRes2.Output, StringComparison.Ordinal);
 
+            var passivePreview = await manager.ControlPanelAsync(caller,
+                new("preview", ViewportWidth: 720, ViewportHeight: 900));
+            Assert.True(passivePreview.Response?.Frame is not null, passivePreview.Message);
+            Assert.False(passivePreview.Response!.Active);
+            Assert.Null(passivePreview.Response.LeaseId);
+            Assert.False(manager.GetSessionState(caller.SessionId).PanelControlActive == true);
+            Assert.NotEmpty(Convert.FromBase64String(passivePreview.Response.Frame!.JpegBase64));
+
             // 6. Control the same page through the panel, then return it to the agent.
             var deniedPanel = await manager.ControlPanelAsync(caller with { PlanModeActive = true }, new("start"));
             Assert.Equal("plan_mode_active", deniedPanel.ErrorCode);

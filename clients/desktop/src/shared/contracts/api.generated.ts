@@ -6159,6 +6159,7 @@ export type components = {
             name?: null | string;
             path: string;
             repositoryUrl?: null | string;
+            workMode?: null | string;
         };
         OpenLocalWorkspaceResponse: {
             addedToAllowedRoots: boolean;

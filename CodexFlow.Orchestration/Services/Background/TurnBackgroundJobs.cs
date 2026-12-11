@@ -13,19 +13,22 @@ namespace CodexFlow.Services.Background;
 internal sealed class TurnBackgroundJobs : IAsyncDisposable
 {
     internal const string Tool = "background_jobs";
+    internal const string OriginConversationKey = "originConversationId";
     private const int Limit = 32;
     private static readonly AsyncLocal<TurnBackgroundJobs?> Current = new();
     private readonly TurnBackgroundJobs? _previous = Current.Value;
     private readonly string _sessionId;
+    private readonly string _conversationId;
     private readonly string _batch = "jobs:" + Guid.NewGuid().ToString("N");
     private readonly Func<GatewaySseEvent, ValueTask> _emit;
     private readonly JsonArray _ids = [];
     private readonly SemaphoreSlim _gate = new(1);
     private volatile bool _closed;
 
-    internal TurnBackgroundJobs(string sessionId, Func<GatewaySseEvent, ValueTask> emit)
+    internal TurnBackgroundJobs(string sessionId, string conversationId, Func<GatewaySseEvent, ValueTask> emit)
     {
         _sessionId = sessionId;
+        _conversationId = conversationId;
         _emit = emit;
         Current.Value = this;
     }
@@ -47,6 +50,10 @@ internal sealed class TurnBackgroundJobs : IAsyncDisposable
 
     // ExecuteCoreAsync may be invoked inline by a chat. Work spawned by that worker has its own owner.
     internal static void DetachWorkerExecution() => Current.Value = null;
+
+    internal static string? GetOriginConversationId(string sessionId, string jobType)
+        => Current.Value is { _closed: false } turn && turn._sessionId == sessionId &&
+           WorkerJobTypes.IsWorkerJobType(jobType) ? turn._conversationId : null;
 
     internal static Task RecordCreationAsync(string sessionId, string jobType, string jobId)
         => RecordReferenceAsync(sessionId, jobType, jobId);

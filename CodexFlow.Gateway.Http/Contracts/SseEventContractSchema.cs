@@ -33,15 +33,16 @@ public static class SseEventContractSchema
                 required: ["sessionId", "status", "subscriberCount", "pendingApprovals"]),
             [GatewaySseEventType.Content] = EventDef(
                 "Assistant visible response text delta.",
-                Props(("type", Const("content")), ("content", Str()), ("text", Str())),
+                Props(("type", Const("content")), ("content", Str()), ("text", Str()), ("replace", Bool())),
                 required: ["type", "content", "text"]),
             [GatewaySseEventType.ThinkingStart] = EventDef(
                 "Marks start of assistant reasoning block.",
-                Props(("type", Const("thinking_start"))),
+                Props(("type", Const("thinking_start")), ("clearContent", Bool())),
                 required: ["type"]),
             [GatewaySseEventType.ThinkingContent] = EventDef(
                 "Assistant reasoning text delta.",
-                Props(("type", Const("thinking_content")), ("content", Str()), ("text", Str())),
+                Props(("type", Const("thinking_content")), ("content", Str()), ("text", Str()),
+                    ("replace", Bool()), ("clearContent", Bool())),
                 required: ["type", "content", "text"]),
             [GatewaySseEventType.ThinkingEnd] = EventDef(
                 "Marks end of assistant reasoning block.",

@@ -963,11 +963,11 @@ export const App: React.FC = () => {
     void queryClient.invalidateQueries({ queryKey: ['sessions'] });
   };
 
-  const handleOpenFolder = async () => {
+  const handleOpenFolder = async (workMode?: 'Daily') => {
     setWorkspaceError(null);
     try {
       const folder = await window.codexflow.pickFolder();
-      if (folder) await openWorkspace({ path: folder });
+      if (folder) await openWorkspace({ path: folder, workMode });
     } catch (error) {
       setWorkspaceError(error instanceof Error ? error.message : String(error));
     }
@@ -1410,9 +1410,9 @@ export const App: React.FC = () => {
           }}
           onSelectConversation={(cid, sid) => void handleSelectConversation(cid, sid)}
           onCreateConversation={handleCreateConversation}
-          onCreateSession={() => handleCreateSession('daily')}
           onOpenDailyAssistant={handleOpenDailyAssistant}
           onOpenFolder={handleOpenFolder}
+          onOpenDailyFolder={() => handleOpenFolder('Daily')}
           onCloneRepository={(repositoryUrl, path) => openWorkspace({ path, repositoryUrl })}
           onRenameSession={async (sid, name) => {
             if (!auth) return;

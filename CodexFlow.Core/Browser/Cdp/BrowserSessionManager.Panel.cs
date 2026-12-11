@@ -118,6 +118,15 @@ public sealed partial class BrowserSessionManager
             return PanelError("browser_panel_remote", "远端 CDP 会话仅支持预览。");
         if (request.Action == "start")
             return await StartPanelAsync(caller, ct).ConfigureAwait(false);
+        if (request.Action == "preview")
+        {
+            if (request.ViewportWidth is not (>= 1 and <= MaxPanelWidth) ||
+                request.ViewportHeight is not (>= 1 and <= MaxPanelHeight))
+                return InvalidPanelInput();
+
+            return await PreviewPanelAsync(caller.SessionId, request.ViewportWidth.Value,
+                request.ViewportHeight.Value, ct).ConfigureAwait(false);
+        }
 
         var lease = FindPanelLease(caller.SessionId, request.LeaseId);
         if (lease is null || lease.Token.IsCancellationRequested)
@@ -211,6 +220,61 @@ public sealed partial class BrowserSessionManager
         catch (Exception) when (!ct.IsCancellationRequested)
         {
             return PanelError("browser_panel_frame_unavailable", "受管页面暂时不可用。");
+        }
+    }
+
+    private async Task<BrowserPanelResult> PreviewPanelAsync(string sessionId, int width, int height, CancellationToken ct)
+    {
+        if (!_sessions.TryGetValue(sessionId, out var session) || !session.Headless || session.IsRemote)
+            return PanelError("browser_panel_frame_unavailable", "没有可预览的本地无头页面。");
+
+        var lockAcquired = false;
+        using var captureTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        captureTimeout.CancelAfter(TimeSpan.FromSeconds(2));
+        try
+        {
+            lockAcquired = await session.ExecutionLock.WaitAsync(0, captureTimeout.Token).ConfigureAwait(false);
+            if (!lockAcquired || session.IsClosed || session.TakeoverActive || session.PanelLease is not null ||
+                _sharedRuntime is not { IsAlive: true } runtime || session.GetActiveTab() is not { } tab)
+                return PanelError("browser_busy", "受管页面暂时不可预览。");
+
+            var options = _options.CurrentValue;
+            var defaultWidth = Math.Clamp(options.DefaultViewportWidth, 640, MaxPanelWidth);
+            var defaultHeight = Math.Clamp(options.DefaultViewportHeight, 480, MaxPanelHeight);
+            var resize = (width, height) != (defaultWidth, defaultHeight);
+            BrowserScreenshotData? screenshot;
+            try
+            {
+                if (resize)
+                    await SetTabViewportAsync(runtime.Connection, tab.CdpSessionId, width, height, captureTimeout.Token).ConfigureAwait(false);
+                screenshot = await TryCaptureViewportJpegAsync(runtime.Connection, session, tab,
+                    captureTimeout.Token, panelFrame: true).ConfigureAwait(false);
+            }
+            finally
+            {
+                if (resize)
+                {
+                    // Restore the agent's viewport before another operation can acquire the session lock.
+                    using var restoreTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    await SetTabViewportAsync(runtime.Connection, tab.CdpSessionId,
+                        defaultWidth, defaultHeight, restoreTimeout.Token).ConfigureAwait(false);
+                }
+            }
+
+            if (screenshot is null || screenshot.Bytes.Length > MaxPanelImageBytes)
+                return PanelError("browser_panel_frame_unavailable", "受管页面暂时不可预览。");
+
+            return new BrowserPanelResult(new BrowserPanelResponse(false, Frame: new BrowserPanelFrame(
+                string.Empty, width, height, Convert.ToBase64String(screenshot.Bytes.Span), tab.Url, tab.Title)));
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            _logger.LogDebug(ex, "Capturing a passive browser preview failed.");
+            return PanelError("browser_panel_frame_unavailable", "受管页面暂时不可预览。");
+        }
+        finally
+        {
+            if (lockAcquired) session.ExecutionLock.Release();
         }
     }
 

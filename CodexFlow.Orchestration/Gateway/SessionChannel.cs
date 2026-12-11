@@ -683,13 +683,36 @@ public sealed class SessionChannel : IAsyncDisposable
             _hasTurnTelemetry = true;
             var delta = ReadPayloadString(sseEvent.Payload, "content")
                         ?? ReadPayloadString(sseEvent.Payload, "text");
+            if (GatewayPayloadFields.Bool(sseEvent.Payload, "replace"))
+            {
+                _activeContent.Clear();
+                _activeContentTruncated = false;
+            }
+
+            if (!string.IsNullOrWhiteSpace(delta)) _activeThinking.Clear();
             AppendBounded(_activeContent, delta, MaxActiveContentChars, ref _activeContentTruncated);
+        }
+        else if (string.Equals(sseEvent.Type, GatewaySseEventType.ThinkingStart, StringComparison.Ordinal))
+        {
+            _activeThinking.Clear();
+            if (GatewayPayloadFields.Bool(sseEvent.Payload, "clearContent"))
+            {
+                _activeContent.Clear();
+                _activeContentTruncated = false;
+            }
         }
         else if (string.Equals(sseEvent.Type, GatewaySseEventType.ThinkingContent, StringComparison.Ordinal))
         {
             _hasTurnTelemetry = true;
             var delta = ReadPayloadString(sseEvent.Payload, "content")
                         ?? ReadPayloadString(sseEvent.Payload, "text");
+            if (GatewayPayloadFields.Bool(sseEvent.Payload, "replace")) _activeThinking.Clear();
+            if (GatewayPayloadFields.Bool(sseEvent.Payload, "clearContent"))
+            {
+                _activeContent.Clear();
+                _activeContentTruncated = false;
+            }
+
             AppendBounded(_activeThinking, delta, MaxActiveThinkingChars, ref _activeContentTruncated);
         }
         else if (string.Equals(sseEvent.Type, GatewaySseEventType.ToolOutput, StringComparison.Ordinal))

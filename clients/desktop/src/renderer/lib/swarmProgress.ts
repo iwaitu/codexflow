@@ -26,7 +26,7 @@ export function parseSwarmOutput(tool: unknown, batchId: unknown, stdout: unknow
   const data = parseJson(stdout);
   if (!record(data) || data.kind !== 'swarm_progress' || data.version !== 1 ||
       typeof data.seq !== 'number' || !Number.isSafeInteger(data.seq) || data.seq < 1 ||
-      !Array.isArray(data.items) || data.items.length < 2 || data.items.length > 4) return;
+      !Array.isArray(data.items) || data.items.length < 1 || data.items.length > 4) return;
 
   const items: SwarmProgress['items'] = [];
   for (const item of data.items) {
@@ -43,7 +43,7 @@ function legacySwarmResult(result: Record<string, unknown>): SwarmProgress | und
   if ((result.ToolName ?? result.toolName) !== swarmToolName ||
       (result.Truncated ?? result.truncated) || (result.Success ?? result.success) !== true) return;
   const replies = parseJson(result.Result ?? result.result);
-  if (!Array.isArray(replies) || replies.length < 2 || replies.length > 4) return;
+  if (!Array.isArray(replies) || replies.length < 1 || replies.length > 4) return;
   const items: SwarmProgress['items'] = [];
   const ids = new Set<string>();
   for (const reply of replies) {

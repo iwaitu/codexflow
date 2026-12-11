@@ -9,6 +9,7 @@ using System.Text.Json;
 using CodexFlow.Application;
 using CodexFlow.Application.Jobs;
 using CodexFlow.Application.Jobs.Dtos;
+using CodexFlow.Application.Notifications;
 using CodexFlow.Contracts.Browser;
 using CodexFlow.Controllers;
 using CodexFlow.Core.Abstractions;
@@ -443,7 +444,15 @@ public sealed class P3FilesSnapshotContractsAndHostingTests : IDisposable
 
         var processor = new DelegateSnapshotProcessor(async (msg, emit, ct) =>
         {
-            await emit(new GatewaySseEvent { Type = GatewaySseEventType.ThinkingContent, Payload = new { type = "thinking_content", content = "thinking-part ", text = "thinking-part " } });
+            await emit(new GatewaySseEvent { Type = GatewaySseEventType.Content, Payload = new { type = "content", content = "old-progress", text = "old-progress" } });
+            await emit(new GatewaySseEvent
+            {
+                Type = GatewaySseEventType.ThinkingContent,
+                Payload = new Dictionary<string, object?>
+                {
+                    ["type"] = "thinking_content", ["content"] = "thinking-part ", ["replace"] = true, ["clearContent"] = true
+                }
+            });
             await emit(new GatewaySseEvent { Type = GatewaySseEventType.Content, Payload = new { type = "content", content = "partial-answer", text = "partial-answer" } });
             await emit(new GatewaySseEvent
             {
@@ -497,7 +506,7 @@ public sealed class P3FilesSnapshotContractsAndHostingTests : IDisposable
         Assert.NotNull(snapshot);
         Assert.True(snapshot!.ActiveTurn.IsRunning);
         Assert.Equal("partial-answer", snapshot.ActiveTurn.PartialContent);
-        Assert.Equal("thinking-part ", snapshot.ActiveTurn.PartialThinking);
+        Assert.Null(snapshot.ActiveTurn.PartialThinking);
         Assert.True(snapshot.AsOfEventId >= 6);
         Assert.Single(snapshot.ActiveToolResults);
         Assert.True(snapshot.ToolResultsTruncated);
@@ -620,7 +629,7 @@ public sealed class P3FilesSnapshotContractsAndHostingTests : IDisposable
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         Task lateCreation;
         var ids = Enumerable.Range(0, 33).Select(_ => Ulid.NewUlid().ToString()).ToArray();
-        await using (var closedTurn = new TurnBackgroundJobs("owner", _ => throw new InvalidOperationException("Closed scope emitted")))
+        await using (var closedTurn = new TurnBackgroundJobs("owner", "conversation", _ => throw new InvalidOperationException("Closed scope emitted")))
         {
             lateCreation = Task.Run(async () =>
             {
@@ -630,7 +639,7 @@ public sealed class P3FilesSnapshotContractsAndHostingTests : IDisposable
         }
         release.SetResult();
         await lateCreation;
-        await using (var turn = new TurnBackgroundJobs("owner", evt =>
+        await using (var turn = new TurnBackgroundJobs("owner", "conversation", evt =>
         {
             var p = Assert.IsType<Dictionary<string, object?>>(evt.Payload);
             outputs.Add(new GatewayChannelToolOutputSnapshot((string)p["tool"]!, (string)p["commandTaskId"]!,
@@ -920,6 +929,21 @@ public sealed class P3FilesSnapshotContractsAndHostingTests : IDisposable
             Assert.Equal(expected, CardIds(historical.GetProperty("toolCallResult").GetString()!));
         }
         Assert.DoesNotContain(cardReplies, m => m.ToolCallResult!.Contains(concurrent) || m.ToolCallResult.Contains(after));
+        var jobStore = scope.ServiceProvider.GetRequiredService<IJobStore>();
+        foreach (var id in created.Concat(approvedJobs).Concat([concurrent, after]))
+        {
+            var job = await jobStore.FindAsync(id, ct);
+            using var body = JsonDocument.Parse(job!.PayloadJson);
+            if (id == concurrent || id == after)
+            {
+                Assert.False(body.RootElement.TryGetProperty(TurnBackgroundJobs.OriginConversationKey, out _));
+            }
+            else
+            {
+                Assert.Equal(conversation, body.RootElement.GetProperty(TurnBackgroundJobs.OriginConversationKey).GetString());
+            }
+        }
+
 
         static string[] CardIds(string raw)
         {
@@ -934,6 +958,17 @@ public sealed class P3FilesSnapshotContractsAndHostingTests : IDisposable
         Assert.Equal(3, approvedJobs.Count);
         Assert.Contains(approvedJobs.Last(), direct.ToolCallResult);
         Assert.Contains("T1", direct.AiContent);
+
+        var master = await chat.CreateConversationInSession(LocalUser.Id, session, name: "Main thread",
+            type: CodexFlow.Domain.Chat.ConversationThreadType.Master);
+        var notifications = scope.ServiceProvider.GetRequiredService<INotificationDispatcher>();
+        foreach (var (jobId, expectedConversation) in new[] { (created[0], conversation), (concurrent, master) })
+        {
+            await jobs.CancelJobAsync(jobId);
+            await notifications.DispatchAsync(jobId, ct);
+            var job = await jobStore.FindAsync(jobId, ct);
+            Assert.Equal(expectedConversation, job!.SummaryConversationId);
+        }
     }
 
     [Fact]
@@ -1019,6 +1054,9 @@ public sealed class P3FilesSnapshotContractsAndHostingTests : IDisposable
             Assert.NotNull(snap2);
             Assert.Single(snap2!.ActiveToolResults);
             Assert.False(snap2.ToolResultsTruncated);
+            var finalReply = Assert.Single(snap2.Messages, message => message.Role == "assistant");
+            Assert.Equal("real-answer", finalReply.Content);
+            Assert.Null(finalReply.ThinkingContent);
 
             // Emit a notification message AFTER Turn 2 completes (must never hijack late tool output merging),
             // then emit an OVERSIZED (>4096 char) LATE post-turn output after completion.
@@ -1298,19 +1336,22 @@ public sealed class P3FilesSnapshotContractsAndHostingTests : IDisposable
             }
 
             await eventSink.OnEventAsync(new ThinkingDeltaEvent(200, qid, sessionId, QueryLoopEntryPoint.GatewayMessageProcessor, 1, "real-thinking"));
-            await eventSink.OnEventAsync(new AssistantDeltaEvent(201, qid, sessionId, QueryLoopEntryPoint.GatewayMessageProcessor, 1, "real-answer"));
+            await eventSink.OnEventAsync(new AssistantDeltaEvent(201, qid, sessionId, QueryLoopEntryPoint.GatewayMessageProcessor, 1, "old-progress"));
+            await eventSink.OnEventAsync(new ThinkingDeltaEvent(202, qid, sessionId, QueryLoopEntryPoint.GatewayMessageProcessor, 2, "latest-thinking"));
+            await eventSink.OnEventAsync(new AssistantDeltaEvent(203, qid, sessionId, QueryLoopEntryPoint.GatewayMessageProcessor, 2, "real-"));
+            await eventSink.OnEventAsync(new AssistantDeltaEvent(204, qid, sessionId, QueryLoopEntryPoint.GatewayMessageProcessor, 2, "answer"));
             onFinished();
 
             return new QueryRuntimeResult
             {
                 TerminationReason = QueryTerminationReason.NoToolCalls,
-                TotalRounds = 1,
+                TotalRounds = 2,
                 TotalToolCalls = mode == 1 ? 105 : 1,
                 ZeroToolCallRounds = 0,
                 EmptyResponseCount = 0,
                 RecoveryCount = 0,
                 MalformedProtocolCount = 0,
-                FinalText = "real-answer",
+                FinalText = "old-progressreal-answer",
                 FinalThinking = "real-thinking",
                 TotalDurationMs = 5
             };

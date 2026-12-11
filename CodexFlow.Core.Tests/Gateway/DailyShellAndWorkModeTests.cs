@@ -225,7 +225,7 @@ public sealed class DailyShellAndWorkModeTests : IDisposable
         Assert.DoesNotContain("run_shell", round2, StringComparer.OrdinalIgnoreCase);
         Assert.Contains("list_authorized_directory", round2, StringComparer.OrdinalIgnoreCase);
 
-        // Development mode NEVER exposes run_shell
+        // Development main chat shares the same shell and drops it in Plan Mode.
         roundsTools.Clear();
         systemPrompts.Clear();
         Interlocked.Exchange(ref round, 0);
@@ -239,8 +239,11 @@ public sealed class DailyShellAndWorkModeTests : IDisposable
             },
             _ => ValueTask.CompletedTask,
             CancellationToken.None);
-        var devRound1 = roundsTools.ToArray()[0];
-        Assert.DoesNotContain("run_shell", devRound1, StringComparer.OrdinalIgnoreCase);
+        var devRounds = roundsTools.ToArray();
+        Assert.True(devRounds.Length >= 2);
+        Assert.Contains("run_shell", devRounds[0], StringComparer.OrdinalIgnoreCase);
+        Assert.DoesNotContain("exec_cmd", devRounds[0], StringComparer.OrdinalIgnoreCase);
+        Assert.DoesNotContain("run_shell", devRounds[1], StringComparer.OrdinalIgnoreCase);
         Assert.Contains("是否需要我生成一份修复计划？", systemPrompts.First(), StringComparison.Ordinal);
         Assert.Contains("同意生成计划不等于批准执行", systemPrompts.First(), StringComparison.Ordinal);
     }
@@ -319,8 +322,10 @@ public sealed class DailyShellAndWorkModeTests : IDisposable
         Assert.Equal(summary, notice["content"]);
     }
 
-    [Fact]
-    public async Task DailySession_RunShell_EndToEndApprovalAndScriptEndpoint_ShouldVerifyControlPlaneAndRun()
+    [Theory]
+    [InlineData("daily")]
+    [InlineData("development")]
+    public async Task MainChat_RunShell_EndToEndApprovalAndScriptEndpoint_ShouldVerifyControlPlaneAndRun(string workMode)
     {
         var round = 0;
         var toolOutputs = new ConcurrentQueue<string>();
@@ -357,7 +362,7 @@ public sealed class DailyShellAndWorkModeTests : IDisposable
         using var normalClient = host.CreateNormalClient();
         using var controlClient = host.CreateControlClient();
 
-        var created = await (await normalClient.PostAsync("/api/gateway/session?name=DailyShellE2E&workMode=daily", null))
+        var created = await (await normalClient.PostAsync($"/api/gateway/session?name=ShellE2E&workMode={workMode}", null))
             .Content.ReadFromJsonAsync<Dictionary<string, string>>();
         var sessionId = created!["sessionId"];
 

@@ -239,6 +239,11 @@ public class CodexGatewayController : GatewayEndpointHandler
             return BadRequest(new GatewayErrorResponse("reserved_name", "The default workspace name is reserved."));
         }
 
+        if (!TryParseWorkMode(request.WorkMode, out var workMode))
+        {
+            return BadRequest(new GatewayErrorResponse("invalid_work_mode", "Choose Daily or Development."));
+        }
+
         var admissionEnv = new WorkspaceAdmissionEnvironment(
             DataDirectory: _workspaceRootProvider?.DataDirectory ?? HttpContext?.RequestServices.GetService<IConfiguration>()?["Local:DataDirectory"],
             GlobalDirectory: CodexFlowPaths.GlobalDirectory());
@@ -270,7 +275,8 @@ public class CodexGatewayController : GatewayEndpointHandler
             (sessionId, workspaceName, created) = await _chatService.CreateOrOpenExternalWorkspaceSession(
                 userId,
                 workspacePath,
-                request.Name).ConfigureAwait(false);
+                request.Name,
+                workMode).ConfigureAwait(false);
         }
         catch (InvalidOperationException ex)
         {
@@ -1467,7 +1473,8 @@ public class BootstrapRequest
 public sealed record OpenLocalWorkspaceRequest(
     string Path,
     string? Name = null,
-    string? RepositoryUrl = null);
+    string? RepositoryUrl = null,
+    string? WorkMode = null);
 
 public sealed record OpenLocalWorkspaceResponse(
     string SessionId,

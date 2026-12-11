@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using CodexFlow.Core.Gateway;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
 
@@ -124,7 +125,7 @@ public static class ChatClientAudit
                     Truncate(thinking),
                     response.Length,
                     thinking.Length,
-                    error?.Message));
+                    error is null ? null : Truncate(error.Message)));
 
             logger.LogInformation("FULLTEXT|{AuditJson}", JsonSerializer.Serialize(record, AuditJson.AuditRecord));
         }
@@ -165,10 +166,7 @@ public static class ChatClientAudit
     }
 
     private static string Truncate(string text)
-    {
-        if (string.IsNullOrEmpty(text) || text.Length <= MaxPreviewLength) return text;
-        return text[..MaxPreviewLength] + "...[truncated]";
-    }
+        => ToolEventSanitizer.TruncateText(text, MaxPreviewLength).Text;
 
     private static string ExtractAuditableContentText(AIContent content)
     {

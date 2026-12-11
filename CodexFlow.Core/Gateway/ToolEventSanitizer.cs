@@ -271,11 +271,14 @@ public static partial class ToolEventSanitizer
         redacted = PrefixedSecretRegex().Replace(redacted, "[REDACTED]");
         redacted = KeyValueSecretRegex().Replace(redacted, "$1[REDACTED]");
         redacted = CliFlagSecretRegex().Replace(redacted, "$1$2[REDACTED]");
-        return redacted;
+        return PasswordLabelRegex().Replace(redacted, "$1[REDACTED]");
     }
 
     [GeneratedRegex(@"\b(Bearer|Token)\s+[A-Za-z0-9._\-]{8,}", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex BearerSecretRegex();
+
+    [GeneratedRegex(@"((?:密码|\bpassword)[ \t]*[:：][ \t]*)[^\r\n]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
+    private static partial Regex PasswordLabelRegex();
 
     [GeneratedRegex(@"\b(?:(?:sk|glpat)[-_][A-Za-z0-9_\-]{12,}|(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{12,}|xox[baprs]-[A-Za-z0-9\-]{10,}|AKIA[0-9A-Z]{16})\b", RegexOptions.CultureInvariant)]
     private static partial Regex PrefixedSecretRegex();

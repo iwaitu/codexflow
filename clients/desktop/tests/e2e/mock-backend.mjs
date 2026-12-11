@@ -255,7 +255,7 @@ process.stdin.on('end', () => {
               createdUtc: '2026-11-16T00:00:00Z',
               currentPlanArtifactId: null,
               activeTaskId: null,
-              workMode: 'Development',
+              workMode: process.env.MOCK_WORK_MODE === 'Daily' ? 'Daily' : 'Development',
               modeVersion: 1,
               planModeActive: false,
               planModeVersion: 1,
@@ -379,7 +379,7 @@ process.stdin.on('end', () => {
             createdUtc: '2026-11-16T00:00:00Z',
             currentPlanArtifactId: null,
             activeTaskId: null,
-            workMode: 'Development',
+            workMode: process.env.MOCK_WORK_MODE === 'Daily' ? 'Daily' : 'Development',
             modeVersion: 1,
             planModeActive: false,
             planModeVersion: 1,
@@ -468,9 +468,15 @@ process.stdin.on('end', () => {
           const reply = Array.from({ length: 36 }, (_, i) => `核对项目 ${i + 1}。`).join('\n\n') + '\n\n正文位置观察点';
           const delay = Number(process.env.MOCK_TOOL_DELAY_MS || 750);
           broadcastSse('content', { type: 'content', content: reply });
-          ['read_builtin_skill', 'list_authorized_directory', 'tool_search'].forEach((name, i) => {
+          const toolNames = process.env.MOCK_WORK_MODE === 'Daily'
+            ? ['run_shell', 'browser_navigate', 'list_authorized_directory']
+            : ['read_builtin_skill', 'list_authorized_directory', 'tool_search'];
+          toolNames.forEach((name, i) => {
             const callId = `layout-${i}`;
-            setTimeout(() => broadcastSse('tool_started', { name, callId }), (i * 2 + 1) * delay);
+            setTimeout(() => {
+              broadcastSse('tool_call', { name, callId, arguments: { fixture: name } });
+              broadcastSse('tool_started', { name, callId });
+            }, (i * 2 + 1) * delay);
             setTimeout(() => broadcastSse('task_status', { type: 'tool_result', name, callId, success: true }), (i * 2 + 2) * delay);
           });
           setTimeout(() => {

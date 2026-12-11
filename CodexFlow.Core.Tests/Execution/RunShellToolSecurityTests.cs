@@ -10,7 +10,9 @@ using CodexFlow.Core.Agents.Tools;
 using CodexFlow.Core.Execution;
 using CodexFlow.Core.Execution.Approval;
 using CodexFlow.Core.Models;
+using CodexFlow.Core.Gateway;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
@@ -148,6 +150,62 @@ public sealed class RunShellToolSecurityTests : IDisposable
         Assert.Equal(shell, metadata.GetProperty("shell").GetString());
         Assert.Equal(exitCode, metadata.GetProperty("exitCode").GetInt32());
         Assert.Equal(testingSsh ? 0 : 1, metadata.GetProperty("exportedCount").GetInt32());
+    }
+
+    [Fact]
+    public async Task RunShellTool_ReportsSanitizedOutputBeforeCommandCompletes()
+    {
+        if (OperatingSystem.IsWindows()) return;
+
+        var workspace = Path.Combine(_root, "ws-progress");
+        Directory.CreateDirectory(workspace);
+        var checkpoint = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var gateway = new Mock<ICodexGateway>();
+        gateway.Setup(g => g.PublishEventAsync(It.IsAny<string>(), It.IsAny<GatewaySseEvent>(), It.IsAny<CancellationToken>()))
+            .Callback<string, GatewaySseEvent, CancellationToken>((_, evt, _) =>
+            {
+                if (evt.Type == GatewaySseEventType.ToolOutput &&
+                    evt.Payload is Dictionary<string, object?> payload &&
+                    payload.GetValueOrDefault("stdout") is string text)
+                {
+                    checkpoint.TrySetResult(text);
+                }
+            })
+            .Returns(ValueTask.CompletedTask);
+        using var services = new ServiceCollection().AddSingleton(gateway.Object).BuildServiceProvider();
+        using var permStore = new ExecutionPermissionStore(Path.Combine(_root, "perms-progress.json"));
+        var monitor = new ExecutionApprovalAndPermissionTests.MutableOptionsMonitor<ExecutionOptions>(new ExecutionOptions
+        {
+            Backend = ExecutionBackend.Local,
+            PermissionMode = ExecutionPermissionMode.FullAuto
+        });
+        var options = new IsolationOptions { StagingRoot = Path.Combine(_root, "stg-progress") };
+        var local = new LocalExecutionService(Options.Create(options), NullLogger<LocalExecutionService>.Instance);
+        var accessor = new TrustedExecutionContextAccessor();
+        var broker = new ExecutionApprovalBroker(monitor, permStore, NullLogger<ExecutionApprovalBroker>.Instance);
+        var tool = new RunShellTool(NullLogger<RunShellTool>.Instance,
+            new ToolIsolationGate(local, accessor, options, broker, monitor, services));
+
+        using var invocation = accessor.Begin(CreateDailyContext(workspace, "inv-progress"));
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        var execution = tool.ExecuteAsync(new Dictionary<string, object?>
+        {
+            ["script"] = "printf '%s\n' 'certificate ready 密码：fixture-secret'; sleep 30",
+            ["shell"] = "sh"
+        }, stop.Token);
+        try
+        {
+            var text = await checkpoint.Task.WaitAsync(TimeSpan.FromSeconds(10), stop.Token);
+            Assert.Contains("certificate ready", text, StringComparison.Ordinal);
+            Assert.Contains("[REDACTED]", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("fixture-secret", text, StringComparison.Ordinal);
+            Assert.False(execution.IsCompleted);
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            await execution;
+        }
     }
 
     [Fact]

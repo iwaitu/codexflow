@@ -650,6 +650,9 @@
         },
         "text": {
           "type": "string"
+        },
+        "replace": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -666,6 +669,9 @@
         "type": {
           "type": "string",
           "const": "thinking_start"
+        },
+        "clearContent": {
+          "type": "boolean"
         }
       },
       "required": [
@@ -686,6 +692,12 @@
         },
         "text": {
           "type": "string"
+        },
+        "replace": {
+          "type": "boolean"
+        },
+        "clearContent": {
+          "type": "boolean"
         }
       },
       "required": [

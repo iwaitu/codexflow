@@ -18,6 +18,42 @@ describe('Web Browser Use desktop UI & store', () => {
     vi.restoreAllMocks();
   });
 
+  it('fills the headless preview at the panel size without starting a control lease', async () => {
+    const controlBrowserPanel = vi.fn().mockResolvedValue({
+      ok: true,
+      status: 200,
+      data: { active: false, frame: { jpegBase64: 'preview-frame' } },
+    });
+    vi.stubGlobal('codexflow', { controlBrowserPanel });
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        this.callback([{ target, contentRect: { width: 560, height: 870 } } as ResizeObserverEntry], this as unknown as ResizeObserver);
+      }
+      disconnect() {}
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(null, { status: 204 })));
+    render(
+      <BrowserPanel
+        auth={{ baseUrl: 'http://gateway.test', accessToken: 'token' }}
+        sessionId="s-browser-1"
+        browserState={{
+          sessionId: 's-browser-1', status: 'running', headless: true, screenshotSeq: 1, title: 'Rancher',
+          isRemote: false, takeoverActive: false, profileMode: 'Isolated', recentActions: [],
+          recentConsole: [], consoleErrorCount: 0, tabs: [], url: 'https://example.com/',
+        }}
+        controlPlaneAvailable
+        onStateUpdated={vi.fn()}
+      />,
+    );
+
+    const preview = await screen.findByTestId('browser-responsive-preview');
+    expect(preview).toHaveClass('h-full', 'w-full');
+    expect(controlBrowserPanel).toHaveBeenCalledExactlyOnceWith('s-browser-1',
+      { action: 'preview', viewportWidth: 560, viewportHeight: 870 });
+    expect(screen.getByRole('button', { name: '在侧栏操作' })).toBeVisible();
+  });
+
   it('opens the first URL directly from the address bar before any browser state has arrived', async () => {
     const controlBrowserPanel = vi.fn()
       .mockResolvedValueOnce({ ok: true, status: 200, data: { active: true, leaseId: 'lease-1' } })

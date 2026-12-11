@@ -131,7 +131,7 @@ internal static class FullTextAuditLogger
             static match => match.Groups[1].Value + RedactedValue);
 
         sanitized = BearerTokenRegex.Replace(sanitized, $"Bearer {RedactedValue}");
-        return sanitized;
+        return CodexFlow.Core.Gateway.ToolEventSanitizer.TruncateText(sanitized, int.MaxValue).Text;
     }
 
     private static string NormalizeKey(string key)
