@@ -15,12 +15,15 @@ using CodexFlow.Core.Execution;
 using CodexFlow.Core.Execution.Approval;
 using CodexFlow.Core.Gateway;
 using CodexFlow.Core.Models;
+using CodexFlow.Core.Protocols;
 using CodexFlow.Domain.Jobs;
 using CodexFlow.Gateway;
 using CodexFlow.Local;
 using CodexFlow.Orchestration.Hosting;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
 using Moq;
 using Xunit;
 
@@ -424,7 +427,282 @@ public sealed class DailyShellAndWorkModeTests : IDisposable
         Assert.Contains(toolOutputs, output => output.Contains("daily_shell_ok", StringComparison.Ordinal));
     }
 
-    private Task<P3TestHost> StartHostAsync(ILLMExecutor llmExecutor)
+    [Fact]
+    public async Task DevelopmentTaskFailed_CoordinatesFailureWithFilteredToolsAndEmitsPostRetrySummary()
+    {
+        var round = 0;
+        var toolNamesRound1 = new List<string>();
+        var toolOutputs = new List<string>();
+        const string summary = "已识别失败原因并调整步骤指导（先检查依赖来源后再改对应工程），已重新派发后台作业。";
+
+        string? createdJobId = null;
+        var llm = new FakeStreamingLlmExecutor((request, _) =>
+        {
+            foreach (var msg in request.Messages.Where(m => m.Role == ChatRole.Tool))
+            {
+                foreach (var fr in msg.Contents.OfType<FunctionResultContent>())
+                {
+                    toolOutputs.Add(fr.Result?.ToString() ?? string.Empty);
+                }
+            }
+
+            var currentRound = Interlocked.Increment(ref round);
+            if (currentRound == 1)
+            {
+                toolNamesRound1.AddRange((request.Options?.Tools ?? []).Select(t => t.Name));
+                return
+                [
+                    new ChatResponseUpdate(ChatRole.Assistant, [
+                        new FunctionCallContent("call-no-guidance", "retry_failed_task", new Dictionary<string, object?>
+                        {
+                            ["job_id"] = createdJobId
+                        })
+                    ])
+                ];
+            }
+
+            if (currentRound == 2)
+            {
+                return
+                [
+                    new ChatResponseUpdate(ChatRole.Assistant, [
+                        new FunctionCallContent("call-other-job", "retry_failed_task", new Dictionary<string, object?>
+                        {
+                            ["job_id"] = "another-job",
+                            ["guidance"] = "先核对传递依赖来源。"
+                        })
+                    ])
+                ];
+            }
+
+            if (currentRound == 3)
+            {
+                return
+                [
+                    new ChatResponseUpdate(ChatRole.Assistant, [
+                        new FunctionCallContent("call-with-guidance", "retry_failed_task", new Dictionary<string, object?>
+                        {
+                            ["job_id"] = createdJobId,
+                            ["guidance"] = "先核对 Legacy.Core 传递依赖来源，不要直接升级冲突包。"
+                        })
+                    ])
+                ];
+            }
+
+            if (currentRound == 4)
+            {
+                return
+                [
+                    new ChatResponseUpdate(ChatRole.Assistant, [
+                        new FunctionCallContent("call-second-retry", "retry_failed_task", new Dictionary<string, object?>
+                        {
+                            ["job_id"] = createdJobId,
+                            ["guidance"] = "再次重试"
+                        })
+                    ])
+                ];
+            }
+
+            return [new ChatResponseUpdate(ChatRole.Assistant, summary)];
+        });
+
+        await using var host = await StartHostAsync(llm, runBackgroundServices: false);
+        using var scope = host.Services.CreateScope();
+        var chat = scope.ServiceProvider.GetRequiredService<CodexFlow.Application.IChatService>();
+        var session = await chat.CreateSession(LocalUser.Id, "DevFailureCoord");
+        var conversation = await chat.CreateConversationInSession(LocalUser.Id, session);
+        var processor = scope.ServiceProvider.GetRequiredService<IGatewayMessageProcessor>();
+        var jobs = scope.ServiceProvider.GetRequiredService<IJobStore>();
+        var job = new BackgroundJob
+        {
+            JobType = "ExploreWorker",
+            SessionId = session,
+            TaskId = "T4",
+            Status = BackgroundJobStatus.Failed,
+            Attempt = 0,
+            ErrorMessage = "ForgeWorker 报告任务受阻",
+            PayloadJson = $$"""{"sessionId":"{{session}}","userId":"{{LocalUser.Id}}","prompt":"原始任务步骤","workerType":"explore"}""",
+            ResultPayloadJson = """{"detailCode":"worker_reported_blocked","message":"ForgeWorker 报告任务受阻"}""",
+            NotificationStatus = NotificationStatus.Suppressed
+        };
+        createdJobId = job.JobId;
+        await jobs.CreateAsync(job, new JobCheckpoint { JobId = job.JobId, CurrentStep = "Failed", Attempt = job.Attempt },
+            new OutboxEvent { JobId = job.JobId, EventType = "JobFailed" }, TestContext.Current.CancellationToken);
+
+        var events = new List<GatewaySseEvent>();
+        var failure = new JobFailure(
+            "worker_reported_blocked",
+            JobFailureKind.Quality,
+            JobFailureRemedy.RetryWithGuidance,
+            "ForgeWorker 报告任务受阻：依赖冲突",
+            [],
+            ["工作者自己的说明：需要调整步骤"]);
+
+        await processor.ProcessAsync(new GatewayMessage
+        {
+            Source = GatewayMessageSource.TaskFailed,
+            SessionId = session,
+            ConversationId = conversation,
+            UserId = LocalUser.Id,
+            TaskId = "T4",
+            Content = "<task-notification><status>failed</status><summary>worker_reported_blocked</summary></task-notification>",
+            Meta = new()
+            {
+                JobId = job.JobId,
+                OutcomeAttempt = 0,
+                RetryCount = 0,
+                ManualRetryCount = 0,
+                MaxRetries = 3,
+                TaskResultMessage = "任务 T4 失败",
+                Failure = failure
+            }
+        }, evt =>
+        {
+            events.Add(evt);
+            return ValueTask.CompletedTask;
+        }, CancellationToken.None);
+
+        Assert.Contains("read_plan_file", toolNamesRound1, StringComparer.Ordinal);
+        Assert.Contains("write_plan_file", toolNamesRound1, StringComparer.Ordinal);
+        Assert.Contains("request_plan_approval", toolNamesRound1, StringComparer.Ordinal);
+        Assert.Contains("retry_failed_task", toolNamesRound1, StringComparer.Ordinal);
+        Assert.Contains("continue_worker", toolNamesRound1, StringComparer.Ordinal);
+        Assert.DoesNotContain("start_next_task", toolNamesRound1, StringComparer.Ordinal);
+        Assert.DoesNotContain("spawn_worker", toolNamesRound1, StringComparer.Ordinal);
+        Assert.DoesNotContain("approve_plan", toolNamesRound1, StringComparer.Ordinal);
+        Assert.DoesNotContain("run_shell", toolNamesRound1, StringComparer.Ordinal);
+
+        Assert.Contains(toolOutputs, output => output.Contains("必须提供具体、修改后的步骤指导", StringComparison.Ordinal));
+        Assert.Contains(toolOutputs, output => output.Contains("只允许重新派发当前通知对应的失败作业", StringComparison.Ordinal));
+        Assert.Contains(toolOutputs, output => output.Contains("已重新排入调度队列", StringComparison.Ordinal));
+        Assert.Contains(toolOutputs, output => output.Contains("已重新派发过一次作业", StringComparison.Ordinal));
+
+        var updatedJob = await jobs.FindAsync(job.JobId, TestContext.Current.CancellationToken);
+        Assert.NotNull(updatedJob);
+        Assert.Equal(BackgroundJobStatus.Queued, updatedJob!.Status);
+        Assert.Equal(1, updatedJob.Attempt);
+        Assert.Contains("先核对 Legacy.Core 传递依赖来源", updatedJob.PayloadJson, StringComparison.Ordinal);
+
+        var saved = Assert.Single(await chat.GetConversationMessages(conversation));
+        Assert.Equal(summary, saved.AiContent);
+
+        var notice = Assert.IsAssignableFrom<IReadOnlyDictionary<string, object?>>(
+            Assert.Single(events, evt => evt.Type == GatewaySseEventType.SystemMessage).Payload);
+        Assert.Equal("worker_failure_summary", notice["noticeType"]);
+        Assert.Equal(1, notice["attempt"]);
+        Assert.Equal(job.JobId, notice["jobId"]);
+        Assert.Equal(conversation, notice["conversationId"]);
+        Assert.Equal(saved.Id + "_a", notice["messageId"]);
+        Assert.Equal(summary, notice["content"]);
+    }
+
+    [Theory]
+    [InlineData(false, 0, false)]
+    [InlineData(true, 2, false)]
+    [InlineData(false, 0, true)]
+    public async Task DevelopmentTaskFailed_NonRetryableOrExhausted_HidesRedispatchToolsAndSkipsStaleSummary(
+        bool retryableFailure,
+        int manualRetryCount,
+        bool supersededDuringSummary)
+    {
+        const string summary = "计划范围需要调整，请审批更新后的计划。";
+        var toolNames = new List<string>();
+        var llm = new FakeStreamingLlmExecutor((request, _) =>
+        {
+            if (toolNames.Count == 0)
+            {
+                toolNames.AddRange((request.Options?.Tools ?? []).Select(t => t.Name));
+            }
+
+            return [new ChatResponseUpdate(ChatRole.Assistant, summary)];
+        });
+
+        await using var host = await StartHostAsync(llm);
+        using var scope = host.Services.CreateScope();
+        var chat = scope.ServiceProvider.GetRequiredService<CodexFlow.Application.IChatService>();
+        var session = await chat.CreateSession(LocalUser.Id, "DevFailureScope");
+        var conversation = await chat.CreateConversationInSession(LocalUser.Id, session);
+        var processor = scope.ServiceProvider.GetRequiredService<IGatewayMessageProcessor>();
+        var jobs = scope.ServiceProvider.GetRequiredService<IJobStore>();
+        var job = new BackgroundJob
+        {
+            JobType = "ForgeWorker",
+            SessionId = session,
+            TaskId = "T4",
+            Status = BackgroundJobStatus.Failed,
+            Attempt = 2,
+            NotificationStatus = NotificationStatus.Suppressed
+        };
+        await jobs.CreateAsync(job, new JobCheckpoint { JobId = job.JobId, CurrentStep = "Failed", Attempt = job.Attempt },
+            new OutboxEvent { JobId = job.JobId, EventType = "JobFailed" }, TestContext.Current.CancellationToken);
+
+        var events = new List<GatewaySseEvent>();
+        var changedAttempt = false;
+        var failure = new JobFailure(
+            retryableFailure ? "worker_reported_blocked" : "scope_violation",
+            retryableFailure ? JobFailureKind.Quality : JobFailureKind.ScopeBoundary,
+            retryableFailure ? JobFailureRemedy.RetryWithGuidance : JobFailureRemedy.ChangePlanOrScope,
+            "范围受限",
+            retryableFailure ? [] : ["src/Other/Other.csproj"],
+            []);
+
+        await processor.ProcessAsync(new GatewayMessage
+        {
+            Source = GatewayMessageSource.TaskFailed,
+            SessionId = session,
+            ConversationId = conversation,
+            UserId = LocalUser.Id,
+            TaskId = "T4",
+            Content = "<task-notification><status>failed</status></task-notification>",
+            Meta = new()
+            {
+                JobId = job.JobId,
+                OutcomeAttempt = 2,
+                RetryCount = 2,
+                ManualRetryCount = manualRetryCount,
+                MaxRetries = 3,
+                TaskResultMessage = "任务 T4 失败",
+                Failure = failure
+            }
+        }, async evt =>
+        {
+            events.Add(evt);
+            if (supersededDuringSummary && !changedAttempt && evt.Type == GatewaySseEventType.Content)
+            {
+                changedAttempt = true;
+                job.Status = BackgroundJobStatus.Queued;
+                job.Attempt = 3;
+                Assert.Equal(1, await jobs.ApplyTransitionsAsync([
+                    new JobTransition(JobTransitionKind.Retry, job, BackgroundJobStatus.Failed, null, 2,
+                        new OutboxEvent { JobId = job.JobId, EventType = "JobRetried" })
+                ], TestContext.Current.CancellationToken));
+            }
+        }, CancellationToken.None);
+
+        Assert.Contains("read_plan_file", toolNames, StringComparer.Ordinal);
+        Assert.Contains("write_plan_file", toolNames, StringComparer.Ordinal);
+        Assert.Contains("request_plan_approval", toolNames, StringComparer.Ordinal);
+        Assert.DoesNotContain("retry_failed_task", toolNames, StringComparer.Ordinal);
+        Assert.DoesNotContain("continue_worker", toolNames, StringComparer.Ordinal);
+        Assert.DoesNotContain("start_next_task", toolNames, StringComparer.Ordinal);
+
+        if (supersededDuringSummary)
+        {
+            Assert.True(changedAttempt);
+            Assert.DoesNotContain(events, evt => evt.Type == GatewaySseEventType.SystemMessage);
+            Assert.Empty(await chat.GetConversationMessages(conversation));
+            return;
+        }
+
+        var saved = Assert.Single(await chat.GetConversationMessages(conversation));
+        Assert.Equal(summary, saved.AiContent);
+        var notice = Assert.IsAssignableFrom<IReadOnlyDictionary<string, object?>>(
+            Assert.Single(events, evt => evt.Type == GatewaySseEventType.SystemMessage).Payload);
+        Assert.Equal("worker_failure_summary", notice["noticeType"]);
+        Assert.Equal(2, notice["attempt"]);
+    }
+
+    private Task<P3TestHost> StartHostAsync(ILLMExecutor llmExecutor, bool runBackgroundServices = true)
     {
         var globalSettings = Path.Combine(_root, "global-" + Guid.NewGuid().ToString("N"), "appsettings.json");
         return P3TestHost.StartAsync(
@@ -437,6 +715,10 @@ public sealed class DailyShellAndWorkModeTests : IDisposable
                 services.AddHttpClient();
                 services.AddSingleton(Mock.Of<IChatClient>());
                 services.AddCodexFlowRuntime(configuration);
+                if (!runBackgroundServices)
+                {
+                    services.RemoveAll<IHostedService>();
+                }
                 services.AddScoped<ILLMExecutor>(_ => llmExecutor);
             });
     }

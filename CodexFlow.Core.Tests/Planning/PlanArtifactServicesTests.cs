@@ -144,8 +144,11 @@ public sealed class PlanArtifactServicesTests
         Assert.NotEqual(dependent, excluded);
     }
 
-    [Fact]
-    public async Task WorkspacePlanFileService_WriteAsync_InvalidatesProjectedPlan()
+    [Theory]
+    [InlineData(PlanArtifactStatus.ReadyToExecute)]
+    [InlineData(PlanArtifactStatus.Approved)]
+    [InlineData(PlanArtifactStatus.Executing)]
+    public async Task WorkspacePlanFileService_WriteAsync_InvalidatesExecutionPlan(PlanArtifactStatus status)
     {
         var workspace = CreateTempWorkspace();
         try
@@ -156,7 +159,7 @@ public sealed class PlanArtifactServicesTests
             {
                 Id = "plan-1",
                 SessionId = session.Id,
-                Status = PlanArtifactStatus.ReadyToExecute,
+                Status = status,
                 Projection = new PlanProjectionRecord { ProjectedMarkdownHash = "old" }
             };
             artifact.ReplaceTasks([CreateCodeTask("T1")]);

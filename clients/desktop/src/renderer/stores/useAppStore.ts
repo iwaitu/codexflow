@@ -1030,9 +1030,14 @@ function reduceSseEvent(
       const content = String(evtData.content ?? evtData.text ?? '');
       const isArtifactVerification = evtData.noticeType === 'artifact_verification';
       const isWorkerCompletion = evtData.noticeType === 'worker_completion_summary';
-      const isConversationNotice = isArtifactVerification || isWorkerCompletion;
+      const isWorkerFailure = evtData.noticeType === 'worker_failure_summary';
+      const isWorkerOutcome = isWorkerCompletion || isWorkerFailure;
+      const isConversationNotice = isArtifactVerification || isWorkerOutcome;
       if (isConversationNotice) {
         refreshSessionJobs(get);
+        if (isWorkerFailure) {
+          refreshSessionPlan(get);
+        }
         if (typeof evtData.conversationId !== 'string' || evtData.conversationId !== get().activeConversationId) {
           return;
         }
@@ -1046,7 +1051,7 @@ function reduceSseEvent(
             ...s.messages,
             {
               id,
-              role: isWorkerCompletion ? 'assistant' : 'system',
+              role: isWorkerOutcome ? 'assistant' : 'system',
               content,
               ...(isArtifactVerification ? { messageType: 'notification' } : {}),
               createdUtc: new Date().toISOString(),

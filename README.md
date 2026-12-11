@@ -123,7 +123,7 @@ Inside CodexFlow Desktop, click **Environment** in the bottom status bar (or ope
 
 | Dependency | Purpose |
 | --- | --- |
-| .NET 10 SDK | Build and run the backend. `global.json` requests `10.0.401` with latest-patch roll-forward. |
+| .NET 10 SDK | Build and run the backend. `global.json` requests `10.0.405` with latest-patch roll-forward. |
 | Node.js 22 and npm | Install and run the desktop client; Node 22 is also used by client CI. |
 | Git | Clone the repository and support repository workflows. |
 | Compatible model endpoint | Required for AI conversations and generation. Model settings accept `ChatCompletions` and `Responses`. |

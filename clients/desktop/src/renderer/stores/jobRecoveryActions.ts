@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { ApiError, apiClient, jobCounter, type BackgroundJob } from '../lib/apiClient';
+import { ApiError, apiClient, jobCounter, type BackgroundJob, type SessionWorkMode } from '../lib/apiClient';
 import { translate } from '../lib/i18n';
 import { usePreferencesStore } from './usePreferencesStore';
 import { useAppStore } from './useAppStore';
@@ -38,6 +38,38 @@ export function currentCandidateCheck(job: BackgroundJob) {
 export function hasCandidate(job: BackgroundJob) {
   return job.jobType === 'ForgeWorker' && (job.status === 'Failed' || job.status === 'FailedRecoveryNeeded') &&
     typeof job.candidateCommit === 'string' && /^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(job.candidateCommit);
+}
+
+const TRANSIENT_FAILURE_CODES = new Set([
+  'provider_transport_failed',
+  'transient_provider_failure',
+  'transport_failure',
+]);
+
+const WORKER_JOB_TYPES = new Set(['ForgeWorker', 'ExploreWorker', 'PlanWorker', 'VerifyWorker']);
+
+export function hasDetailedFailureInfo(job: BackgroundJob): boolean {
+  const failure = job.failure;
+  if (!failure) return false;
+  const code = failure.code?.trim().toLowerCase() ?? '';
+  if (failure.remedy === 'retry_as_is' || (code && TRANSIENT_FAILURE_CODES.has(code))) {
+    return false;
+  }
+  return Boolean(
+    failure.message?.trim() ||
+    (failure.evidence && failure.evidence.length > 0) ||
+    code,
+  );
+}
+
+export function isCoordinatorHandledFailure(
+  job: BackgroundJob,
+  workMode: SessionWorkMode = 'Development',
+): boolean {
+  if (workMode !== 'Development') return false;
+  if (!job.jobType || !WORKER_JOB_TYPES.has(job.jobType)) return false;
+  if (job.status !== 'Failed' && job.status !== 'FailedRecoveryNeeded') return false;
+  return hasDetailedFailureInfo(job);
 }
 
 export async function runJobRecoveryAction(job: BackgroundJob, action: Action, guidance = '') {

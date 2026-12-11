@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { jobCounter, type BackgroundJob, type CandidateCheck } from '../lib/apiClient';
+import { jobCounter, type BackgroundJob, type CandidateCheck, type SessionWorkMode } from '../lib/apiClient';
 import { useI18n } from '../lib/i18n';
-import { currentCandidateCheck, hasCandidate, hasWorkerRecovery, runJobRecoveryAction, useJobRecoveryActions } from '../stores/jobRecoveryActions';
+import { currentCandidateCheck, hasCandidate, hasWorkerRecovery, isCoordinatorHandledFailure, runJobRecoveryAction, useJobRecoveryActions } from '../stores/jobRecoveryActions';
 import { useAppStore } from '../stores/useAppStore';
 
 const stageLabels = {
@@ -52,31 +52,34 @@ export function candidateCheckLabel(check: CandidateCheck, t: ReturnType<typeof 
   }
 }
 
-export function JobRecovery({ job, compact = false }: {
-  job: BackgroundJob; compact?: boolean;
+export function JobRecovery({ job, compact = false, workMode }: {
+  job: BackgroundJob; compact?: boolean; workMode?: SessionWorkMode;
 }) {
   const { t } = useI18n();
   const [guidance, setGuidance] = useState('');
   const feedback = useJobRecoveryActions(state => state[job.jobId ?? '']);
   const sessionId = useAppStore(state => state.activeSessionId);
+  const activeWorkMode = useAppStore(state => state.activeWorkMode);
+  const effectiveWorkMode = workMode ?? activeWorkMode;
+  const coordinatorHandled = isCoordinatorHandledFailure(job, effectiveWorkMode);
   const connected = useAppStore(state => state.connection?.status === 'ready');
   const check = currentCandidateCheck(job);
   const used = jobCounter(job.manualRetryCount);
   const limit = jobCounter(job.maxManualRetries);
   const remaining = limit !== undefined && used !== undefined ? Math.max(0, limit - used) : undefined;
   const ready = connected && sessionId === job.sessionId && job.attempt != null && !feedback?.pending;
-  const canRetry = ready && remaining !== undefined && remaining > 0 && job.failure?.retryable !== false &&
+  const canRetry = !coordinatorHandled && ready && remaining !== undefined && remaining > 0 && job.failure?.retryable !== false &&
     check?.status !== 'working' && !(feedback?.action === 'retry' && feedback.accepted && feedback.attempt === jobCounter(job.attempt));
-  const canCheck = ready && check?.status !== 'working' && check?.status !== 'passed';
+  const canCheck = !coordinatorHandled && ready && check?.status !== 'working' && check?.status !== 'passed';
   const buttonClass = 'shrink-0 whitespace-nowrap rounded border border-indigo-500/40 bg-indigo-500/10 px-2 py-1 text-[11px] text-indigo-200 hover:bg-indigo-500/20 disabled:opacity-50';
   if (!hasWorkerRecovery(job)) return null;
 
-  const checkButton = hasCandidate(job) && (
+  const checkButton = !coordinatorHandled && hasCandidate(job) && (
     <button type="button" disabled={!canCheck} className={buttonClass} onClick={() => void runJobRecoveryAction(job, 'check')}>
       {t('jobs.checkCommit')}
     </button>
   );
-  if (compact) return checkButton;
+  if (compact) return checkButton || null;
 
   const message = job.a2aTask?.status?.message?.parts?.map(part => part.text).filter(Boolean).join(' ');
   return (
@@ -85,7 +88,12 @@ export function JobRecovery({ job, compact = false }: {
         {t('jobs.latestAttempt', { number: Number(job.attempt) + 1 })}
         {remaining !== undefined && <> · {t('jobs.retryUsage', { used: job.manualRetryCount!, total: job.maxManualRetries! })}</>}
       </div>
-      {job.status === 'Failed' && remaining !== undefined && remaining > 0 && job.failure?.retryable !== false && (
+      {coordinatorHandled && (
+        <p className="rounded border border-indigo-500/30 bg-indigo-950/30 px-2 py-1.5 text-indigo-200">
+          {t('jobs.coordinatorHandledNotice')}
+        </p>
+      )}
+      {!coordinatorHandled && job.status === 'Failed' && remaining !== undefined && remaining > 0 && job.failure?.retryable !== false && (
         <form className="flex flex-wrap items-center gap-1.5" onSubmit={event => {
           event.preventDefault();
           if (canRetry) void runJobRecoveryAction(job, 'retry', guidance);
