@@ -29,7 +29,35 @@ public sealed class RunShellTool(
     private const int MaxTimeoutSeconds = 600;
     private const int MaxScriptBytes = 256 * 1024;
     private const int PreviewMaxChars = 512;
+    internal const string MacSshAskpass = """
+        #!/usr/bin/osascript
+        on run argv
+            set promptText to item 1 of argv
+            if (system attribute "SSH_ASKPASS_PROMPT") is "confirm" or promptText contains "key fingerprint is" then
+                display dialog promptText with title "CodexFlow · SSH" buttons {"Cancel", "Trust"} default button "Cancel" cancel button "Cancel"
+                return "yes"
+            end if
+            if promptText does not end with "password: " and promptText does not end with "password:" and promptText does not start with "Enter passphrase for key " then error "Unsupported SSH prompt"
+            set answer to display dialog promptText with title "CodexFlow · SSH" default answer "" with hidden answer buttons {"Cancel", "OK"} default button "OK" cancel button "Cancel"
+            return text returned of answer
+        end run
+        """;
+
     private const string WrapperVersion = "cf-ps-wrapper-v1";
+
+    private static readonly Lazy<string> SshControlDirectory = new(() =>
+    {
+        // Use a short path because macOS limits Unix socket paths to 103 bytes.
+        if (!OperatingSystem.IsMacOS())
+        {
+            throw new PlatformNotSupportedException("SSH connection reuse requires macOS.");
+        }
+
+        var path = Path.Combine("/tmp", "cf-ssh-" + Convert.ToHexString(RandomNumberGenerator.GetBytes(6)));
+        Directory.CreateDirectory(path, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => LocalExecutionService.TryDeleteDirectory(path);
+        return path;
+    });
 
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
     private static readonly HashSet<string> SupportedShells = new(StringComparer.OrdinalIgnoreCase)
@@ -42,13 +70,15 @@ public sealed class RunShellTool(
     public string Name => "run_shell";
 
     public string Description =>
-        "在当前日常工作区中执行 Shell 脚本（Windows 支持 PowerShell 管道与系统工具，Linux/macOS/容器支持 Bash/sh）。默认逐次展示完整脚本并请求单次审批，当用户显式开启 FullAuto 时将自动放行。\n" +
+        "在当前会话工作区中执行 Shell 脚本（Windows 支持 PowerShell 管道与系统工具，Linux/macOS/容器支持 Bash/sh）。默认逐次展示完整脚本并请求单次审批，当用户显式开启 FullAuto 时将自动放行。\n" +
         "重要边界说明：\n" +
         "  1. Local 模式下 HOME/USERPROFILE 会重定向到临时目录；只有写入工作区 outputs/ 目录内的产物会被保留并导出，写入 ~ 或其他非工作区路径的文件会随会话清理被丢弃或不受管理。\n" +
         "  2. Docker 模式下运行在离线容器（--network none），无法访问宿主机文件或桌面办公软件。\n" +
         "参数（JSON object）：\n" +
         "  - script (string, 必填): 要执行的完整脚本内容\n" +
         "  - shell (string, 可选): auto | pwsh | powershell | bash | sh，默认 auto\n" +
+        "  - ssh_destination (string, 可选): macOS 本地 Bash/sh 通过 SSH 执行远程命令时填写 user@host，script 只填远程命令（如 df -h /）。工具负责主机校验和密码弹窗，直接返回 SSH 退出码。同一会话对同一目标复用连接，空闲 10 分钟后关闭。勿将密码填入参数。\n" +
+        "  - ssh_identity_file (string, 可选): 与 ssh_destination 一起使用。填写用户指定的本地私钥绝对路径，工具仅用公钥认证，加密私钥的口令由 macOS 弹窗输入。不要读取或粘贴私钥内容。\n" +
         "  - cwd (string, 可选): 相对于工作区的工作目录，默认 \".\"\n" +
         "  - timeout_seconds (int, 可选): 超时秒数，默认 60，范围 1-600";
 
@@ -74,6 +104,23 @@ public sealed class RunShellTool(
         if (string.IsNullOrWhiteSpace(script))
         {
             return CodexToolResult.Error("Missing or empty 'script' parameter.");
+        }
+
+        var destination = arguments.GetValueOrDefault("ssh_destination")?.ToString();
+        var identityFile = arguments.GetValueOrDefault("ssh_identity_file")?.ToString();
+        if (identityFile is not null &&
+            (destination is null || !Path.IsPathFullyQualified(identityFile) || identityFile.Any(char.IsControl)))
+        {
+            return CodexToolResult.Error("ssh_identity_file requires ssh_destination and an absolute local path.");
+        }
+
+        if (destination is not null)
+        {
+            if (string.IsNullOrWhiteSpace(destination) || destination.StartsWith('-') ||
+                destination.Any(c => char.IsControl(c) || char.IsWhiteSpace(c)) || script.Contains('\0'))
+            {
+                return CodexToolResult.Error("Invalid SSH destination or remote command.");
+            }
         }
 
         var scriptBytes = Utf8NoBom.GetBytes(script);
@@ -113,8 +160,6 @@ public sealed class RunShellTool(
             return refusal;
         }
 
-        var scriptSha256 = Convert.ToHexString(SHA256.HashData(scriptBytes)).ToLowerInvariant();
-        var preview = BuildPreview(script);
         var activeBackend = backend.ActiveBackend;
         var resolvedShell = ResolveInterpreter(activeBackend, shellRequested);
         if (!resolvedShell.Success)
@@ -122,6 +167,30 @@ public sealed class RunShellTool(
             return ToolIsolationGate.Refuse(Name, ExecutionDecision.Unavailable(ExecutionReasonCodes.UnsupportedIsolation, resolvedShell.Error!));
         }
 
+        if (destination is not null && (!OperatingSystem.IsMacOS() || activeBackend != ExecutionBackend.Local || resolvedShell.IsPowerShell))
+        {
+            return CodexToolResult.Error("ssh_destination requires local macOS Bash/sh.");
+        }
+
+        if (destination is not null && OperatingSystem.IsMacOS())
+        {
+            var scope = ExecutionRequest.Sha256Text($"{context.UserId}\0{context.SessionId}\0{destination}\0{identityFile}");
+            var controlPath = Path.Combine(SshControlDirectory.Value, scope[..16] + "-%C");
+            var identityOptions = identityFile is null
+                ? string.Empty
+                : " -o IdentitiesOnly=yes -o PreferredAuthentications=publickey -i " + QuoteShellArgument(identityFile);
+            script = "exec /usr/bin/ssh -n -T -o BatchMode=no -o StrictHostKeyChecking=ask -o NumberOfPasswordPrompts=1"
+                + " -o ClearAllForwardings=yes -o ControlMaster=auto -o ControlPersist=600 -o ControlPath="
+                + QuoteShellArgument(controlPath) + identityOptions + " -- " + QuoteShellArgument(destination) + " " + QuoteShellArgument(script);
+            scriptBytes = Utf8NoBom.GetBytes(script);
+            if (scriptBytes.Length > MaxScriptBytes)
+            {
+                return CodexToolResult.Error($"SSH script exceeds the maximum allowed limit ({MaxScriptBytes} bytes).");
+            }
+        }
+
+        var scriptSha256 = Convert.ToHexString(SHA256.HashData(scriptBytes)).ToLowerInvariant();
+        var preview = BuildPreview(script);
         string? stagedScriptPath = null;
         try
         {
@@ -151,17 +220,31 @@ public sealed class RunShellTool(
                     ? [resolvedShell.Executable, "--noprofile", "--norc", "-s"]
                     : [resolvedShell.Executable, "-s"];
                 stdIn = script;
-                envOverrides = new Dictionary<string, string>(StringComparer.Ordinal)
+                var shellEnvironment = new Dictionary<string, string>(StringComparer.Ordinal)
                 {
                     ["BASH_ENV"] = string.Empty,
                     ["ENV"] = string.Empty
                 };
+                if (destination is not null && OperatingSystem.IsMacOS())
+                {
+                    var dir = Path.Combine(_gate.StagingRoot, "shell-scripts", context.SessionId);
+                    Directory.CreateDirectory(dir);
+                    stagedScriptPath = Path.Combine(dir, $"{Guid.NewGuid():N}.askpass");
+                    await File.WriteAllTextAsync(stagedScriptPath, MacSshAskpass, Utf8NoBom, ct).ConfigureAwait(false);
+                    File.SetUnixFileMode(stagedScriptPath, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+                    shellEnvironment["SSH_ASKPASS"] = stagedScriptPath;
+                    shellEnvironment["SSH_ASKPASS_REQUIRE"] = "force";
+                    verifyArtifacts = () => File.Exists(stagedScriptPath) &&
+                        ExecutionRequest.Sha256File(stagedScriptPath) == ExecutionRequest.Sha256Text(MacSshAskpass);
+                }
+
+                envOverrides = shellEnvironment;
             }
 
             var options = _gate.Options;
             var image = options.CommandImage;
             var backendNotice = activeBackend == ExecutionBackend.Local
-                ? "本地日常 Shell：以当前系统用户权限直接执行脚本（无容器隔离；只有工作区 outputs/ 下的产物会被保留导出，写入 ~ 或其他外部路径的文件不受管理）。"
+                ? "本地 Shell：以当前系统用户权限直接执行脚本（无容器隔离；只有工作区 outputs/ 下的产物会被保留导出，写入 ~ 或其他外部路径的文件不受管理）。"
                 : $"容器隔离 Shell（{image}）：运行在离线 Docker 容器（--network none），无法访问宿主机文件或桌面软件。";
 
             var (authRefusal, authorization) = await _gate.AuthorizeBeforeExecutionAsync(
@@ -253,6 +336,11 @@ public sealed class RunShellTool(
 
             var sb = new StringBuilder();
             sb.AppendLine(CultureInfo.InvariantCulture, $"shell: {resolvedShell.ShellKind} ({authorization.ApprovedBackend}) | exit_code: {run.ExitCode ?? -1}");
+            if (destination is not null)
+            {
+                sb.AppendLine($"ssh_destination: {destination} | stdout/stderr and exit_code are from OpenSSH.");
+            }
+
             if (run.OrphanedProcessesCleaned > 0)
             {
                 sb.AppendLine(CultureInfo.InvariantCulture, $"[process_cleanup] 检测到并清理了 {run.OrphanedProcessesCleaned} 个退出后残留进程。");
@@ -406,6 +494,8 @@ public sealed class RunShellTool(
             _ => (false, requestedShell, string.Empty, false, $"Shell '{requestedShell}' is not available on this OS.")
         };
     }
+
+    private static string QuoteShellArgument(string value) => "'" + value.Replace("'", "'\"'\"'", StringComparison.Ordinal) + "'";
 
     internal static (string WrapperText, string EncodedCommand) BuildPowerShellWrapper(string stagedScriptPath, string expectedSha256)
     {
