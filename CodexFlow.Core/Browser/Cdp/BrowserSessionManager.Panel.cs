@@ -307,6 +307,16 @@ public sealed partial class BrowserSessionManager
             await PublishStateAsync(session, force: true, ct: CancellationToken.None).ConfigureAwait(false);
             return new BrowserPanelResult(new BrowserPanelResponse(true, lease.Id, ResponsiveViewport: true));
         }
+        catch (TimeoutException ex) when (!ct.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Timed out starting the browser panel for session {SessionId}", caller.SessionId);
+            return PanelError("browser_busy", "浏览器启动超时，请稍后再试。");
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            _logger.LogWarning(ex, "Failed to start the browser panel for session {SessionId}", caller.SessionId);
+            return PanelError("browser_panel_frame_unavailable", "无法打开受管浏览器，请重试。");
+        }
         finally
         {
             session.ExecutionLock.Release();
