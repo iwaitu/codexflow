@@ -36,6 +36,7 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
   onStateUpdated,
 }) => {
   const [screenshotUrl, setScreenshotUrl] = useState<string | null>(null);
+  const [responsivePreview, setResponsivePreview] = useState<{ sessionId: string; url: string } | null>(null);
   const [loadingShot, setLoadingShot] = useState(false);
   const [shotError, setShotError] = useState<string | null>(null);
   const [closing, setClosing] = useState(false);
@@ -82,6 +83,35 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
       }`;
 
   useEffect(() => { setAddressDraft(null); }, [sessionId]);
+
+  const previewEnabled = Boolean(sessionId && canControlPanel && status === 'running' &&
+    browserState?.headless === true && !browserState.panelControlActive && !panel.active && !takeoverActive && screenshotSeq > 0);
+  const getPreview = panel.getPreview;
+  useEffect(() => {
+    if (!previewEnabled || !sessionId) {
+      setResponsivePreview(null);
+      return;
+    }
+
+    let disposed = false;
+    let timer: number;
+    const update = async (retry: boolean) => {
+      const frame = await getPreview().catch(() => null);
+      if (disposed) return;
+      if (frame) {
+        setResponsivePreview({ sessionId, url: `data:image/jpeg;base64,${frame.jpegBase64}` });
+      } else if (retry) {
+        timer = window.setTimeout(() => void update(false), 600);
+      } else {
+        setResponsivePreview(null);
+      }
+    };
+    timer = window.setTimeout(() => void update(true), 180);
+    return () => {
+      disposed = true;
+      window.clearTimeout(timer);
+    };
+  }, [getPreview, previewEnabled, screenshotSeq, sessionId]);
 
   const revokeCurrentObjectUrl = useCallback(() => {
     if (activeObjectUrlRef.current) {
@@ -496,6 +526,14 @@ export const BrowserPanel: React.FC<BrowserPanelProps> = ({
           <BrowserPanelViewport frame={panel.frame} fill={panel.frameMatches} onInput={panel.input} onBlur={panel.cancelQueuedInput} />
         ) : panel.active ? (
           <p className="text-slate-400" role="status">正在获取网页画面…</p>
+        ) : previewEnabled && responsivePreview?.sessionId === sessionId ? (
+          <img
+            src={responsivePreview.url}
+            alt={currentTitle || 'Browser preview'}
+            data-testid="browser-responsive-preview"
+            className="absolute inset-0 h-full w-full select-none"
+            draggable={false}
+          />
         ) : screenshotUrl ? (
           <div className="flex w-full flex-col items-center gap-1.5">
             {currentTitle && (

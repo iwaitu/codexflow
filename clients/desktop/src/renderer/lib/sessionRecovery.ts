@@ -154,6 +154,14 @@ export function mergeSwarmProgress(tools: UiToolCall[], next: SwarmProgress): Ui
   }];
 }
 
+export function appendToolOutput(tool: string, previous: string, chunk?: string | null): string {
+  if (!chunk) return previous;
+  if (tool === 'run_shell' && previous && !previous.endsWith('\n') && !chunk.startsWith('\n')) {
+    return previous + '\n' + chunk;
+  }
+  return previous + chunk;
+}
+
 function recoverToolCalls(results: ToolResult[], outputs: ToolOutput[], messages: UiMessage[]): UiToolCall[] {
   let toolCalls: UiToolCall[] = [];
   for (const r of results) {
@@ -188,8 +196,8 @@ function recoverToolCalls(results: ToolResult[], outputs: ToolOutput[], messages
     const existing = byId ?? (runningSameName.length === 1 ? runningSameName[0] : undefined);
 
     if (existing) {
-      existing.outputStdout += o.stdout ?? '';
-      existing.outputStderr += o.stderr ?? '';
+      existing.outputStdout = appendToolOutput(o.tool, existing.outputStdout, o.stdout);
+      existing.outputStderr = appendToolOutput(o.tool, existing.outputStderr, o.stderr);
       existing.outputTruncated = existing.outputTruncated || o.throttled;
       existing.suppressedLines += Number(o.suppressedLines ?? 0);
     } else {

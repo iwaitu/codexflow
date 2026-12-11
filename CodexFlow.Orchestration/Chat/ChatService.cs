@@ -6,6 +6,7 @@ using CodexFlow.Contracts;
 using CodexFlow.Domain.Chat;
 using CodexFlow.Orchestration.Hosting;
 using Microsoft.Extensions.Logging;
+using SessionWorkMode = CodexFlow.Core.Models.SessionWorkMode;
 
 namespace CodexFlow.Application
 {
@@ -254,7 +255,8 @@ namespace CodexFlow.Application
         public async Task<(string SessionId, string WorkspaceName, bool Created)> CreateOrOpenExternalWorkspaceSession(
             string userId,
             string canonicalWorkspacePath,
-            string? name = null)
+            string? name = null,
+            SessionWorkMode workMode = SessionWorkMode.Development)
         {
             ArgumentException.ThrowIfNullOrWhiteSpace(userId);
             ArgumentException.ThrowIfNullOrWhiteSpace(canonicalWorkspacePath);
@@ -270,20 +272,21 @@ namespace CodexFlow.Application
 
             var existingCandidates = await _persistence.ListActiveSessionsAsync(userId);
 
-            var existing = existingCandidates.FirstOrDefault(s =>
+            var matching = existingCandidates.Where(s =>
                 !string.IsNullOrWhiteSpace(s.WorkspacePath) &&
                 string.Equals(
                     Path.TrimEndingDirectorySeparator(Path.GetFullPath(s.WorkspacePath)),
                     normalized,
-                    comparison));
+                    comparison)).ToList();
 
+            if (matching.Any(s => s.WorkMode == SessionWorkMode.Daily && !s.IsExternalWorkspace))
+            {
+                throw new InvalidOperationException("A managed Daily workspace cannot be opened as an external workspace.");
+            }
+
+            var existing = matching.FirstOrDefault(s => s.WorkMode == workMode);
             if (existing is not null)
             {
-                if (existing.WorkMode == CodexFlow.Core.Models.SessionWorkMode.Daily)
-                {
-                    throw new InvalidOperationException("Daily work mode session cannot bind an external workspace.");
-                }
-
                 var isDefaultWorkspace = string.Equals(existing.Name, "默认工作区", StringComparison.Ordinal) && !existing.IsExternalWorkspace;
                 if (!isDefaultWorkspace && !string.IsNullOrWhiteSpace(name) && !string.Equals(existing.Name, name.Trim(), StringComparison.Ordinal))
                 {
@@ -308,7 +311,8 @@ namespace CodexFlow.Application
                 UserId = userId,
                 Name = displayName,
                 WorkspacePath = normalized,
-                IsExternalWorkspace = true
+                IsExternalWorkspace = true,
+                WorkMode = workMode
             };
             await _persistence.AddSessionAsync(session);
             return (session.Id, session.Name, true);

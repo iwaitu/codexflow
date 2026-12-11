@@ -61,11 +61,13 @@ export interface SseContentPayload {
   type: "content";
   content: string;
   text: string;
+  replace?: boolean;
   [key: string]: unknown;
 }
 
 export interface SseThinkingStartPayload {
   type: "thinking_start";
+  clearContent?: boolean;
   [key: string]: unknown;
 }
 
@@ -73,6 +75,8 @@ export interface SseThinkingContentPayload {
   type: "thinking_content";
   content: string;
   text: string;
+  replace?: boolean;
+  clearContent?: boolean;
   [key: string]: unknown;
 }
 

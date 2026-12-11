@@ -65,39 +65,48 @@ test('the clone URL field displays full standard and long URLs without clipping'
   }
 });
 
-test('consecutive tool calls keep the visible reply anchored', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'codexflow-tool-dock-'));
-  const app = await electron.launch({
-    args: [resolve(currentDir, '../../out/main/index.js'), `--user-data-dir=${join(root, 'profile')}`],
-    env: {
-      ...process.env,
-      CODEXFLOW_BACKEND_BIN: resolve(currentDir, 'mock-backend.mjs'),
-      CODEXFLOW_DATA_DIR: join(root, 'host-data'),
-      MOCK_TOOL_SEQUENCE: '1',
-      MOCK_TOOL_DELAY_MS: '1300',
-    },
-  });
-  try {
-    const page = await app.firstWindow();
-    const input = page.locator('textarea').first();
-    await input.fill('核对三个项目');
-    await input.press('Enter');
-    const marker = page.getByText('正文位置观察点', { exact: true });
-    const dock = page.getByTestId('turn-tool-dock');
-    await expect(marker).toBeInViewport();
-    const top = (await marker.boundingBox())!.y;
-    for (const name of ['read_builtin_skill', 'list_authorized_directory', 'tool_search']) {
-      const tool = dock.getByRole('button', { name: new RegExp(name) });
-      await expect(tool).toBeVisible();
-      expect(Math.abs((await marker.boundingBox())!.y - top)).toBeLessThanOrEqual(1);
-      await expect(tool).toHaveCount(0);
-      expect(Math.abs((await marker.boundingBox())!.y - top)).toBeLessThanOrEqual(1);
+for (const mode of ['Daily', 'Development'] as const) {
+  test(`consecutive tool calls appear inside the ${mode} assistant reply without moving its text`, async () => {
+    const root = mkdtempSync(join(tmpdir(), 'codexflow-inline-tools-'));
+    const app = await electron.launch({
+      args: [resolve(currentDir, '../../out/main/index.js'), `--user-data-dir=${join(root, 'profile')}`],
+      env: {
+        ...process.env,
+        CODEXFLOW_BACKEND_BIN: resolve(currentDir, 'mock-backend.mjs'),
+        CODEXFLOW_DATA_DIR: join(root, 'host-data'),
+        MOCK_TOOL_SEQUENCE: '1',
+        MOCK_WORK_MODE: mode,
+        MOCK_TOOL_DELAY_MS: '1300',
+      },
+    });
+    try {
+      const page = await app.firstWindow();
+      await expect(page.getByTestId('composer-work-mode-badge')).toHaveText(mode === 'Daily' ? '日常模式' : '开发模式');
+      const input = page.locator('textarea').first();
+      await input.fill('核对三个项目');
+      await input.press('Enter');
+      const marker = page.getByText('正文位置观察点', { exact: true });
+      const reply = page.getByTestId('streaming-assistant-reply');
+      await expect(reply.getByText('正文位置观察点', { exact: true })).toBeVisible();
+      await expect(marker).toBeInViewport();
+      const top = (await marker.boundingBox())!.y;
+      const toolNames = mode === 'Daily'
+        ? ['run_shell', 'browser_navigate', 'list_authorized_directory']
+        : ['read_builtin_skill', 'list_authorized_directory', 'tool_search'];
+      for (const name of toolNames) {
+        const tool = reply.locator(`button[data-tool-name="${name}"]`);
+        await expect(tool).toBeVisible();
+        await expect(tool).toContainText('运行中');
+        expect(Math.abs((await marker.boundingBox())!.y - top)).toBeLessThanOrEqual(1);
+        await expect(tool).toHaveCount(0);
+        expect(Math.abs((await marker.boundingBox())!.y - top)).toBeLessThanOrEqual(1);
+      }
+    } finally {
+      await app.close();
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     }
-  } finally {
-    await app.close();
-    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  }
-});
+  });
+}
 
 for (const expanded of [false, true]) {
   test(`a background job finishes on its original ${expanded ? 'expanded' : 'collapsed'} card while the next reply stays anchored`, async () => {
@@ -127,9 +136,9 @@ for (const expanded of [false, true]) {
       const top = (await marker.boundingBox())!.y;
       await expect(card).toContainText('完成');
       expect(Math.abs((await marker.boundingBox())!.y - top)).toBeLessThanOrEqual(1);
-      await expect(page.getByTestId('turn-tool-dock')).toBeVisible();
+      await expect(page.getByTestId('streaming-assistant-reply')).toBeVisible();
       await expect(page.getByText('后台结果摘要', { exact: true })).toHaveCount(0);
-      await expect(page.getByTestId('turn-tool-dock')).toHaveCount(0);
+      await expect(page.getByTestId('streaming-assistant-reply')).toHaveCount(0);
       await page.reload();
       await expect(card).toHaveCount(1);
       await expect(card).toContainText('完成');

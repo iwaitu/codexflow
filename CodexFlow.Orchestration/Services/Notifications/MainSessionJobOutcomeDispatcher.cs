@@ -8,7 +8,9 @@ using CodexFlow.Application.Notifications;
 using CodexFlow.Core.Gateway;
 using CodexFlow.Core.Workers;
 using CodexFlow.Domain.Jobs;
+using CodexFlow.Orchestration.Hosting;
 using CodexFlow.Orchestration.Jobs;
+using CodexFlow.Services.Background;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json.Linq;
 
@@ -28,6 +30,7 @@ public sealed class MainSessionJobOutcomeDispatcher(
     IJobStore jobs,
     ISessionDirectory sessions,
     IJobOutcomeStore outcomes,
+    IConversationDirectory conversations,
     ICodexGateway gateway,
     IWorkerNotificationProjector workerNotificationProjector,
     ILogger<MainSessionJobOutcomeDispatcher> logger) : INotificationDispatcher
@@ -85,10 +88,14 @@ public sealed class MainSessionJobOutcomeDispatcher(
             return;
         }
 
-        // Failure recovery belongs to the plan's conversation. A matching worker thread would hide it there.
-        var payload = CodexFlow.Services.Background.WorkerProjectionHelpers.ParseJson(job.PayloadJson);
+        var payload = WorkerProjectionHelpers.ParseJson(job.PayloadJson);
         var singleTask = (bool?)payload?["singleTaskOnly"] == true;
-        var conversationId = await outcomes.FindAnnouncementConversationAsync(
+        var origin = payload?[TurnBackgroundJobs.OriginConversationKey];
+        var conversationId = origin is JValue { Type: JTokenType.String, Value: string originId }
+            ? await conversations.FindLiveIdAsync(originId, job.SessionId, userId, ct).ConfigureAwait(false)
+            : null;
+        // Jobs without a live origin use the existing task/main conversation routing.
+        conversationId ??= await outcomes.FindAnnouncementConversationAsync(
             job.SessionId, userId, succeeded && !singleTask ? job.TaskId : null, ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(conversationId))
         {

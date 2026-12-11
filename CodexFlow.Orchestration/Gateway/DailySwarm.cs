@@ -27,10 +27,10 @@ internal sealed class DailySwarm(ILLMExecutor executor, ILogger logger)
 
     internal static string? Validate(string[] tasks)
     {
-        if (tasks is not { Length: >= 2 and <= 4 } ||
+        if (tasks is not { Length: >= 1 and <= 4 } ||
             tasks.Any(static task => string.IsNullOrWhiteSpace(task) || task.Length > 12_000))
         {
-            return "请提供 2 到 4 个独立子任务，每项包含任务目标和必要材料，最多 12000 个 UTF-16 字符。";
+            return "请提供 1 到 4 个独立子任务，每项包含任务目标和必要材料，最多 12000 个 UTF-16 字符。";
         }
 
         return null;
@@ -237,11 +237,11 @@ internal sealed class DailySwarm(ILLMExecutor executor, ILogger logger)
 internal sealed class DailySwarmTool(Func<string[], string[], CancellationToken, Task<string>> run) : AIFunction
 {
     private static readonly JsonElement Schema = JsonSerializer.Deserialize(
-        """{"type":"object","properties":{"tasks":{"type":"array","minItems":2,"maxItems":4,"items":{"type":"string","maxLength":12000}},"labels":{"type":"array","minItems":2,"maxItems":4,"items":{"type":"string","maxLength":36},"description":"与 tasks 一一对应的简短进度卡标题，例如时间核对、物资核对。"}},"required":["tasks"],"additionalProperties":false}""",
+        """{"type":"object","properties":{"tasks":{"type":"array","minItems":1,"maxItems":4,"items":{"type":"string","maxLength":12000}},"labels":{"type":"array","minItems":1,"maxItems":4,"items":{"type":"string","maxLength":36},"description":"与 tasks 一一对应的简短进度卡标题，例如时间核对、物资核对。"}},"required":["tasks"],"additionalProperties":false}""",
         SourceGeneratedToolJsonContext.Default.JsonElement);
 
     public override string Name => DailySwarm.ToolName;
-    public override string Description => "并行委派 2 到 4 个独立文本分析任务，按输入顺序返回 A2A 任务状态及产物。tasks 为任务文本数组，每项需包含分析所需材料。";
+    public override string Description => "委派 1 到 4 个独立文本分析任务，按输入顺序返回 A2A 任务状态及产物。tasks 为任务文本数组，每项需包含分析所需材料。";
     public override JsonElement JsonSchema => Schema;
     public override JsonSerializerOptions JsonSerializerOptions => SourceGeneratedToolJsonContext.Default.Options;
 

@@ -69,7 +69,7 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
         public bool MutatedJobOrPlan;
     }
     private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<GatewayMessage, FailureCoordinationState> FailureCoordinationStates = new();
-    private static readonly string[] GatewayDefaultDailyToolNames =
+    private static readonly string[] GatewaySharedToolNames =
     [
         "web_search",
         "fetch_webpage",
@@ -83,7 +83,8 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
         "computer_act",
         "computer_request_takeover",
         "glob",
-        "user_learn_preference"
+        "user_learn_preference",
+        "run_shell"
     ];
 
     // Explicit positive allowlist for Daily work mode (WorkMode == Daily).
@@ -877,7 +878,6 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
         string answer;
         bool usedRuntime;
         var streamedAnswer = new System.Text.StringBuilder();
-        var streamedThinking = new System.Text.StringBuilder();
         var streamedToolResults = new List<GatewayChannelToolResultSnapshot>();
         var streamedToolResultsTruncated = false;
         var streamedToolOutputs = new List<GatewayChannelToolOutputSnapshot>();
@@ -889,18 +889,16 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
                 if (string.Equals(sseEvent.Type, GatewaySseEventType.Content, StringComparison.Ordinal))
                 {
                     var delta = GatewayPayloadFields.Text(sseEvent.Payload, "content");
+                    if (GatewayPayloadFields.Bool(sseEvent.Payload, "replace")) streamedAnswer.Clear();
                     if (!string.IsNullOrEmpty(delta) && streamedAnswer.Length < 128 * 1024)
                     {
                         streamedAnswer.Append(delta);
                     }
                 }
-                else if (string.Equals(sseEvent.Type, GatewaySseEventType.ThinkingContent, StringComparison.Ordinal))
+                else if ((sseEvent.Type is GatewaySseEventType.ThinkingStart or GatewaySseEventType.ThinkingContent) &&
+                         GatewayPayloadFields.Bool(sseEvent.Payload, "clearContent"))
                 {
-                    var delta = GatewayPayloadFields.Text(sseEvent.Payload, "content");
-                    if (!string.IsNullOrEmpty(delta) && streamedThinking.Length < 64 * 1024)
-                    {
-                        streamedThinking.Append(delta);
-                    }
+                    streamedAnswer.Clear();
                 }
                 else if (string.Equals(sseEvent.Type, GatewaySseEventType.ToolOutput, StringComparison.Ordinal))
                 {
@@ -982,7 +980,7 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
             await using var jobTurn = turnPolicy.WorkMode == SessionWorkMode.Development && message.Source == GatewayMessageSource.UserChat &&
                 (!structured || action is { Kind: GatewayStructuredActionKind.Approve, StartExecution: true }
                     or { Kind: GatewayStructuredActionKind.Execute })
-                ? new TurnBackgroundJobs(message.SessionId, TrackedEmitAsync)
+                ? new TurnBackgroundJobs(message.SessionId, conversationId, TrackedEmitAsync)
                 : null;
             var recoveryDiscussion = !structured && jobTurn is not null && SingleTaskRecovery.IsReadOnlyDiscussion(message.Content);
             var recoveryAnswer = structured || jobTurn is null ? null :
@@ -1054,7 +1052,6 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
         {
             var partial = streamedAnswer.ToString();
             var finalCancelledAnswer = string.IsNullOrWhiteSpace(partial) ? "[已取消]" : partial + "\n\n[已取消]";
-            var persistedThinking = streamedThinking.Length > 0 ? streamedThinking.ToString() : null;
             var toolEnvelope = BuildPersistedToolEnvelope();
             if (toolEnvelope is not null)
             {
@@ -1068,7 +1065,7 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
                     "codex-v2",
                     message.Meta.ReplyId ?? "",
                     "",
-                    persistedThinking);
+                    null);
             }
             else
             {
@@ -1081,7 +1078,7 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
                     "codex-v2",
                     message.Meta.ReplyId ?? "",
                     "",
-                    persistedThinking);
+                    null);
             }
             throw;
         }
@@ -1094,7 +1091,7 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
                     await _chatService.AddMessageWithToolcall(
                         message.UserId, conversationId!, userContent, streamedAnswer.ToString(),
                         0, failedTurnHistory, "codex-v2", message.Meta.ReplyId ?? "", "",
-                        streamedThinking.Length > 0 ? streamedThinking.ToString() : null);
+                        null);
                 }
             }
             catch (Exception saveError)
@@ -1106,20 +1103,19 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
         }
 
         // 6. 持久化
-        var thinkingForDb = streamedThinking.Length > 0 ? streamedThinking.ToString() : null;
         var persistedEnvelope = BuildPersistedToolEnvelope();
         if (persistedEnvelope is not null)
         {
             await _chatService.AddMessageWithToolcall(
                 message.UserId, conversationId!, userContent, answer,
                 0, persistedEnvelope, "codex-v2",
-                message.Meta.ReplyId ?? "", "", thinkingForDb);
+                message.Meta.ReplyId ?? "", "", null);
         }
         else
         {
             await _chatService.AddMessage(
                 message.UserId, conversationId!, userContent, answer,
-                0, "codex-v2", message.Meta.ReplyId ?? "", "", thinkingForDb);
+                0, "codex-v2", message.Meta.ReplyId ?? "", "", null);
         }
 
         if (!usedRuntime)
@@ -1833,6 +1829,11 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
 
         var sb = new System.Text.StringBuilder();
         sb.AppendLine("你是 CodexFlow 的 AI 编程助手。根据用户请求提供帮助。");
+        AppendLongTaskProgressGuidance(sb);
+        if (gatewayTools?.Any(static tool => tool.Name == "spawn_worker") == true)
+        {
+            sb.AppendLine("- 用户要求执行耗时工作且当前工具与权限允许时，主动用 spawn_worker 将可独立完成的探索、实现或验证交给后台 worker，设置 run_in_background=true。主会话负责协调、回应用户和最终验收。只依据返回的任务状态报告已派发；遵守既有计划和授权门禁。");
+        }
         sb.AppendLine();
         sb.AppendLine("## 开发模式的缺陷分析与修复");
         sb.AppendLine("- 用户本轮要求分析或定位问题时，先查证并说明结论。发现有证据、可修复的缺陷后，主动在结尾问：“是否需要我生成一份修复计划？”");
@@ -2254,6 +2255,11 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
         GatewayMessage message, CodexSession? session, Func<GatewaySseEvent, ValueTask> emit)
         => BuildGatewayToolCatalog(message, session, emit, includeDeferred: false);
 
+    private static void AppendLongTaskProgressGuidance(System.Text.StringBuilder sb)
+    {
+        sb.AppendLine("- 对预计要等待较久或需要多个阶段的任务，调用工具前先用一两句话向用户说明当前判断、下一步和验收依据。阶段完成、遇到阻塞或决定改变时，及时汇报已验证的进度和接下来的动作。只报告工具已经证实的状态，不预测完成比例，不输出内部推理。");
+    }
+
     private string BuildDailySystemPrompt(
         GatewayMessage message,
         CodexSession? session,
@@ -2263,13 +2269,14 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
     {
         var sb = new System.Text.StringBuilder();
         sb.AppendLine("你是 CodexFlow 的日常助手（Daily 模式），帮助用户处理日常办公文档、数据整理、信息检索与受控自动化脚本执行。");
+        AppendLongTaskProgressGuidance(sb);
         sb.AppendLine($$"""
             - 用户想创建、修改 Skill 或询问 Skill 创建能力时，先调用 `{{ReadBuiltInSkillTool.ToolName}}({"name":"{{BuiltInSkills.SkillCreator}}"})`，再按指引处理。
             """);
         if (gatewayTools?.Any(static tool => tool.Name == DailySwarm.ToolName) == true)
         {
             sb.AppendLine($$"""
-                - 用户要求用 Swarm 或子代理并行分析时，先调用 `{{ReadBuiltInSkillTool.ToolName}}({"name":"{{BuiltInSkills.SwarmSubAgent}}"})`，再用 `{{DailySwarm.ToolName}}` 委派独立分析任务。子代理产物是待核对的输入，主会话负责最终汇总。
+                - 用户要求用子代理，或当前长任务有可独立完成的文本分析时，主动委派，无需用户点名。先调用 `{{ReadBuiltInSkillTool.ToolName}}({"name":"{{BuiltInSkills.SwarmSubAgent}}"})`，再用 `{{DailySwarm.ToolName}}` 委派 1 到 4 个独立分析任务。日常子代理仅分析传入材料；需要真实环境执行的动作由主会话通过已授权工具处理。子代理产物由主会话核对后汇总。
                 - 为各项提供简短 labels。主会话回复首行直接给用户所需的结论或可用文案；用户只要一句时仅返回该句。分项进度由界面展示。部分失败时说明尚未完成的核对。
                 """);
         }
@@ -2313,10 +2320,11 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
         sb.AppendLine("## 日常模式工具使用边界");
         sb.AppendLine("- 不要编造目录结构、文件内容或命令执行结果；仅陈述工具实际返回的信息。");
         sb.AppendLine("- 只读检查文件或目录元数据优先使用 `list_authorized_directory`、`ivilson_ls`、`ivilson_read`、`glob`、`search_in_files`。");
-        if (!policy.PlanModeActive && CanExposeRunShell(message, policy))
+        if (CanExposeRunShell(message, policy))
         {
             sb.AppendLine("- 需要通过脚本批量整理数据、转换格式或执行命令时，使用 `run_shell`；在非 FullAuto 模式下每次执行都会向用户展示完整脚本并请求单次审批，FullAuto 模式下将自动放行。");
             sb.AppendLine("- macOS 本机 SSH 可通过 `run_shell` 的 `ssh_destination` 显式指定远端用户名和主机。使用用户指定的私钥时，在 `ssh_identity_file` 中传入其本机绝对路径。");
+            sb.AppendLine("- 部署、安装和等待就绪按可验证的阶段执行。运行长命令前告知本阶段目标；让脚本在证书签发、服务启动、健康检查等实际节点输出一行简短进度。等待就绪可用有限时长的检查，检查间根据实际结果汇报。不要在进度里输出凭据。");
             sb.AppendLine("- `run_shell` 在 Local 模式下 `HOME`/`USERPROFILE` 会指向临时隔离目录，只有写入 `outputs/` 下的文件会被持久化导出；Docker 模式下无网络且无法访问宿主机桌面软件。");
         }
         else if (!policy.PlanModeActive)
@@ -3063,12 +3071,12 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
                 new AIFunctionFactoryOptions { Name = "tool_search", Description = toolSearchTool.Description }));
         }
 
-        var defaultDailyLookup = includeDeferred
+        var sharedToolLookup = includeDeferred
             ? stageOneTools
             : BuildGatewayToolLookup(message, session, includeDeferred: true, emit);
-        AddGatewayToolsByName(tools, defaultDailyLookup, GatewayDefaultDailyToolNames);
+        AddGatewayToolsByName(tools, sharedToolLookup, GatewaySharedToolNames);
         AddGatewayToolsByName(tools, stageOneTools, GatewayDeferredToolNames);
-        AddGatewayToolsByName(tools, defaultDailyLookup, [ReadBuiltInSkillTool.ToolName]);
+        AddGatewayToolsByName(tools, sharedToolLookup, [ReadBuiltInSkillTool.ToolName]);
 
         if (policy.PlanModeActive)
         {
@@ -3076,11 +3084,6 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
                 .Where(t => PlanSafeToolPolicy.IsToolNameAllowed(t.Name, policy.WorkMode))
                 .ToList();
         }
-        else
-        {
-            tools.RemoveAll(static t => string.Equals(t.Name, "run_shell", StringComparison.OrdinalIgnoreCase));
-        }
-
         if (message.Source == GatewayMessageSource.TaskFailed)
         {
             var allowRedispatch = CanAutoRedispatchFailedTask(message, policy);
@@ -3388,17 +3391,18 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
             }
         }
 
-        if (policy.WorkMode != SessionWorkMode.Daily || !CanExposeRunShell(message, policy))
+        if (!CanExposeRunShell(message, policy))
         {
             merged.Remove("run_shell");
         }
-        else if (merged.TryGetValue("run_shell", out var rawRunShellTool) && rawRunShellTool is not DailyShellInvocationTool)
+        else if (merged.TryGetValue("run_shell", out var rawRunShellTool) && rawRunShellTool is not MainChatShellInvocationTool)
         {
-            merged["run_shell"] = new DailyShellInvocationTool(
+            merged["run_shell"] = new MainChatShellInvocationTool(
                 rawRunShellTool,
                 message,
                 session,
                 () => ResolveEffectivePolicy(message, session),
+                currentPolicy => CanExposeRunShell(message, currentPolicy),
                 _trustedExecutionContextAccessor!);
         }
 
@@ -3705,14 +3709,14 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
     {
         var policy = ResolveEffectivePolicy(message, session);
         var toolLookup = BuildGatewayToolLookup(message, session, includeDeferred: false, emit);
-        var defaultDailyLookup = BuildGatewayToolLookup(message, session, includeDeferred: true, emit);
+        var sharedToolLookup = BuildGatewayToolLookup(message, session, includeDeferred: true, emit);
         var tools = new List<ICodexTool>();
         var addedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         if (policy.WorkMode == SessionWorkMode.Daily)
         {
             var workspacePath = session?.WorkspacePath ?? string.Empty;
-            var wrappedFull = WrapDailyWorkspaceTools(defaultDailyLookup, message.SessionId, workspacePath);
+            var wrappedFull = WrapDailyWorkspaceTools(sharedToolLookup, message.SessionId, workspacePath);
             var wrappedActivated = WrapDailyWorkspaceTools(toolLookup, message.SessionId, workspacePath);
 
             foreach (var toolName in DailyAlwaysOnToolNames.Append("tool_search"))
@@ -3761,9 +3765,9 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
             return tools;
         }
 
-        foreach (var toolName in GatewayDefaultDailyToolNames)
+        foreach (var toolName in GatewaySharedToolNames)
         {
-            if (defaultDailyLookup.TryGetValue(toolName, out var tool) && addedNames.Add(toolName))
+            if (sharedToolLookup.TryGetValue(toolName, out var tool) && addedNames.Add(toolName))
             {
                 tools.Add(tool);
             }
@@ -3782,11 +3786,6 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
         var intent = GatewayIntentResolver.Resolve(message);
         foreach (var toolName in runtimeToolNames)
         {
-            if (string.Equals(toolName, "run_shell", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
             if ((toolName == "approve_plan" && !intent.AuthorizesApproval) ||
                 (toolName == "reject_plan" && !intent.AuthorizesRejection))
             {
@@ -3799,7 +3798,7 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
             }
         }
 
-        if (defaultDailyLookup.TryGetValue(ReadBuiltInSkillTool.ToolName, out var developmentBuiltInSkill))
+        if (sharedToolLookup.TryGetValue(ReadBuiltInSkillTool.ToolName, out var developmentBuiltInSkill))
         {
             tools.Add(developmentBuiltInSkill);
         }
@@ -4793,7 +4792,15 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
                     if (isThinking && !printingThinkTag)
                     {
                         printingThinkTag = true;
-                        await emit(new GatewaySseEvent { Type = GatewaySseEventType.ThinkingStart, Payload = new Dictionary<string, object?> { ["type"] = "thinking_start" } });
+                        thinkingText.Clear();
+                        await emit(new GatewaySseEvent
+                        {
+                            Type = GatewaySseEventType.ThinkingStart,
+                            Payload = new Dictionary<string, object?>
+                            {
+                                ["type"] = "thinking_start", ["clearContent"] = round > 0 && roundText.Length == 0
+                            }
+                        });
                     }
                     else if (!isThinking && printingThinkTag)
                     {
@@ -4868,8 +4875,9 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
                                         ("messageId", gatewayMessage.MessageId),
                                         ("preview", text[..Math.Min(120, text.Length)])));
                             }
+                            var replace = roundText.Length == 0;
                             roundText.Append(text);
-                            await emit(new GatewaySseEvent { Type = GatewaySseEventType.Content, Payload = new Dictionary<string, object?> { ["type"] = "content", ["content"] = text, ["text"] = text } });
+                            await emit(new GatewaySseEvent { Type = GatewaySseEventType.Content, Payload = new Dictionary<string, object?> { ["type"] = "content", ["content"] = text, ["text"] = text, ["replace"] = replace } });
                         }
                     }
 
@@ -4888,8 +4896,9 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
                                     ("messageId", gatewayMessage.MessageId),
                                     ("preview", update.Text[..Math.Min(120, update.Text.Length)])));
                         }
+                        var replace = roundText.Length == 0;
                         roundText.Append(update.Text);
-                        await emit(new GatewaySseEvent { Type = GatewaySseEventType.Content, Payload = new Dictionary<string, object?> { ["type"] = "content", ["content"] = update.Text, ["text"] = update.Text } });
+                        await emit(new GatewaySseEvent { Type = GatewaySseEventType.Content, Payload = new Dictionary<string, object?> { ["type"] = "content", ["content"] = update.Text, ["text"] = update.Text, ["replace"] = replace } });
                     }
                 }
 
@@ -4936,6 +4945,7 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
                     ("textLength", roundText.Length),
                     ("thinkingLength", thinkingText.Length)));
 
+            fullAnswer.Clear();
             fullAnswer.Append(roundText);
 
             void RecordRoundTelemetry(string? continueReason = null)
@@ -5014,7 +5024,7 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
                     await emit(new GatewaySseEvent
                     {
                         Type = GatewaySseEventType.Content,
-                        Payload = new Dictionary<string, object?> { ["type"] = "content", ["content"] = fallbackText, ["text"] = fallbackText }
+                        Payload = new Dictionary<string, object?> { ["type"] = "content", ["content"] = fallbackText, ["text"] = fallbackText, ["replace"] = true }
                     });
                     RecordRoundTelemetry();
                     break;
@@ -5046,7 +5056,7 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
                     await emit(new GatewaySseEvent
                     {
                         Type = GatewaySseEventType.Content,
-                        Payload = new Dictionary<string, object?> { ["type"] = "content", ["content"] = fallbackText, ["text"] = fallbackText }
+                        Payload = new Dictionary<string, object?> { ["type"] = "content", ["content"] = fallbackText, ["text"] = fallbackText, ["replace"] = true }
                     });
                 }
 
@@ -5988,6 +5998,11 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
 
     private static string AppendGatewayToolCatalog(string basePrompt, IReadOnlyList<AIFunction>? gatewayTools = null)
     {
+        if (gatewayTools?.Any(static tool => tool.Name == "run_shell") == true)
+        {
+            basePrompt += "\n\n- 主会话需要执行本地命令或 SSH 时，使用 `run_shell`。macOS 上需要交互认证时填写 `ssh_destination`，不要在参数中填密码。";
+        }
+
         return ToolCatalogPromptComposer.AppendRuntimeToolGuidance(
             basePrompt,
             gatewayTools?.Select(static tool => tool.Name));
@@ -6194,8 +6209,11 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
             AvailableCodexTools = runtimeCodexTools,
             AvailableCodexToolsProvider = runtimeCodexToolsProvider,
             DynamicContextProvider = toolsEnabled ? ResolveDynamicGatewayContextAsync : null,
-            InterventionHook = runtimePolicy.WorkMode == SessionWorkMode.Daily
-                ? new DailyGatewayInterventionHook(gatewayMessage, () => ResolveEffectivePolicy(gatewayMessage, runtimeToolSession))
+            InterventionHook = runtimePolicy.WorkMode == SessionWorkMode.Daily || CanExposeRunShell(gatewayMessage, runtimePolicy)
+                ? new MainChatInterventionHook(
+                    runtimePolicy.WorkMode,
+                    () => ResolveEffectivePolicy(gatewayMessage, runtimeToolSession),
+                    currentPolicy => CanExposeRunShell(gatewayMessage, currentPolicy))
                 : null,
             ConversationCapture = BuildRuntimeConversationCapture(gatewayMessage),
             AdapterHints = hints,
@@ -6221,10 +6239,14 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
                 BuildGatewayRuntimeFailureMessage(result));
         }
 
-        var finalText = result.FinalText ?? string.Empty;
+        var finalText = runtimeAdapter.GetFinalAssistantText(result.FinalText);
         if (string.IsNullOrWhiteSpace(finalText))
         {
             finalText = BuildGatewayRuntimeEmptyResponseMessage(result);
+        }
+
+        if (!string.Equals(finalText, runtimeAdapter.LatestAssistantText, StringComparison.Ordinal))
+        {
             await emit(new GatewaySseEvent
             {
                 Type = GatewaySseEventType.Content,
@@ -6232,7 +6254,8 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
                 {
                     ["type"] = "content",
                     ["content"] = finalText,
-                    ["text"] = finalText
+                    ["text"] = finalText,
+                    ["replace"] = true
                 }
             });
         }
@@ -6694,8 +6717,7 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
 
     private bool CanExposeRunShell(GatewayMessage message, SessionPolicySnapshot policy)
     {
-        if (policy.WorkMode != SessionWorkMode.Daily ||
-            policy.PlanModeActive ||
+        if (policy.PlanModeActive ||
             message.Source != GatewayMessageSource.UserChat ||
             !_gatewayRuntimeOptions.EnableDailyShell ||
             _trustedExecutionContextAccessor is null)
@@ -6909,15 +6931,16 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
         }
     }
 
-    private sealed class DailyShellInvocationTool(
+    private sealed class MainChatShellInvocationTool(
         ICodexTool inner,
         GatewayMessage message,
         CodexSession? session,
         Func<SessionPolicySnapshot> resolvePolicy,
+        Func<SessionPolicySnapshot, bool> canExecute,
         ITrustedExecutionContextAccessor accessor) : ICodexTool
     {
         private static readonly HashSet<string> GrantedRunShell = new(StringComparer.OrdinalIgnoreCase) { "run_shell" };
-        private static readonly ExportScope DailyOutputsScope = ExportScope.From(
+        private static readonly ExportScope ShellOutputsScope = ExportScope.From(
             files: null,
             directories: ["outputs"],
             fileNames: null,
@@ -6933,15 +6956,13 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
         public Task<CodexToolResult> ExecuteAsync(Dictionary<string, object?> arguments, CancellationToken ct = default)
         {
             var policy = resolvePolicy();
-            if (policy.WorkMode != SessionWorkMode.Daily ||
-                policy.PlanModeActive ||
-                message.Source != GatewayMessageSource.UserChat)
+            if (!canExecute(policy))
             {
                 return Task.FromResult(ToolIsolationGate.Refuse(
                     Name,
                     ExecutionDecision.Deny(
                         policy.PlanModeActive ? ExecutionReasonCodes.PlanModeActive : ExecutionReasonCodes.PermissionDenied,
-                        "run_shell is only permitted in Daily user chat turns when Plan Mode is inactive.")));
+                        "run_shell requires an eligible main chat turn with Plan Mode inactive.")));
             }
 
             var workspaceRoot = NormalizeWorkspaceRoot(session?.WorkspacePath);
@@ -6951,7 +6972,7 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
                     Name,
                     ExecutionDecision.Deny(
                         ExecutionReasonCodes.InvalidRequest,
-                        "Daily session workspace is not initialized.")));
+                        "Session workspace is not initialized.")));
             }
 
             var trustedContext = TrustedExecutionContextFactory.ForDailyInvocation(
@@ -6960,7 +6981,7 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
                 message.MessageId,
                 Guid.NewGuid().ToString("N"),
                 workspaceRoot,
-                DailyOutputsScope,
+                ShellOutputsScope,
                 GrantedRunShell,
                 policy.ModeVersion);
 
@@ -6969,9 +6990,10 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
         }
     }
 
-    private sealed class DailyGatewayInterventionHook(
-        GatewayMessage message,
-        Func<SessionPolicySnapshot> resolvePolicy) : IQueryRuntimeInterventionHook
+    private sealed class MainChatInterventionHook(
+        SessionWorkMode workMode,
+        Func<SessionPolicySnapshot> resolvePolicy,
+        Func<SessionPolicySnapshot, bool> canExecuteShell) : IQueryRuntimeInterventionHook
     {
         public ValueTask<QueryRuntimeIntervention> OnToolCallRequestedAsync(
             string toolName,
@@ -6984,14 +7006,16 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
             ct.ThrowIfCancellationRequested();
 
             var policy = resolvePolicy();
-            if (policy.WorkMode != SessionWorkMode.Daily)
+            if (policy.WorkMode != workMode)
             {
                 return ValueTask.FromResult(QueryRuntimeIntervention.BlockWithMessage(
-                    new ChatMessage(ChatRole.User, "Current session is not in Daily mode."),
+                    new ChatMessage(ChatRole.User, "Session work mode changed during the turn."),
                     "work_mode_mismatch"));
             }
 
-            if (policy.PlanModeActive && !IsDailyPlanModeAllowedToolName(toolName))
+            if (policy.PlanModeActive && !(workMode == SessionWorkMode.Daily
+                ? IsDailyPlanModeAllowedToolName(toolName)
+                : PlanSafeToolPolicy.IsToolNameAllowed(toolName, workMode)))
             {
                 return ValueTask.FromResult(QueryRuntimeIntervention.BlockWithMessage(
                     new ChatMessage(ChatRole.User, "Plan Mode is active (read-only)."),
@@ -7000,10 +7024,10 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
 
             if (string.Equals(toolName, "run_shell", StringComparison.OrdinalIgnoreCase))
             {
-                if (policy.PlanModeActive || message.Source != GatewayMessageSource.UserChat)
+                if (!canExecuteShell(policy))
                 {
                     return ValueTask.FromResult(QueryRuntimeIntervention.BlockWithMessage(
-                        new ChatMessage(ChatRole.User, "run_shell requires active Daily user chat turn without Plan Mode."),
+                        new ChatMessage(ChatRole.User, "run_shell requires an eligible main chat turn with Plan Mode inactive."),
                         ExecutionReasonCodes.PermissionDenied));
                 }
 
@@ -7013,8 +7037,8 @@ public sealed partial class GatewayMessageProcessor : IGatewayMessageProcessor
             return ValueTask.FromResult(
                 ToolClassification.IsWriteTool(toolName)
                     ? QueryRuntimeIntervention.BlockWithMessage(
-                        new ChatMessage(ChatRole.User, $"Tool '{toolName}' is not permitted in Daily mode."),
-                        "daily_write_tool_denied")
+                        new ChatMessage(ChatRole.User, $"Tool '{toolName}' requires a separate approval path."),
+                        workMode == SessionWorkMode.Daily ? "daily_write_tool_denied" : "NoInterventionHook")
                     : QueryRuntimeIntervention.None);
         }
 

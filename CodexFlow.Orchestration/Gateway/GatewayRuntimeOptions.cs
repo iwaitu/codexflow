@@ -30,7 +30,8 @@ public sealed class GatewayRuntimeOptions
     public string? SkillDirectoryPath { get; set; }
 
     /// <summary>
-    /// Enables <c>run_shell</c> exposure in Daily work mode when control plane / container conditions are satisfied.
+    /// Enables <c>run_shell</c> in main Daily and Development chats when control plane / container conditions are satisfied.
+    /// The option retains its original name for existing deployments.
     /// </summary>
     public bool EnableDailyShell { get; set; } = true;
 }

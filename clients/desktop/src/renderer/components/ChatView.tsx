@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { AlertTriangle, ArrowDown, Bot, ChevronDown, ChevronUp, FolderPlus, Loader2, Plus, RefreshCw, Search, ShieldCheck, X } from 'lucide-react';
+import { AlertTriangle, ArrowDown, Bot, Brain, ChevronDown, ChevronRight, ChevronUp, FolderPlus, Loader2, Plus, RefreshCw, Search, ShieldCheck, X } from 'lucide-react';
 import type { BrowserApprovalRequestDto, BusinessApprovalRequestDto, ComputerApprovalRequestDto } from '@shared/ipc';
 import type { PlanModeExitRequestState, SessionWorkMode } from '../lib/apiClient';
 import { applyCssHighlightsForSearch, clearCssHighlightsForSearch, findSessionSearchMatches, visibleThinkingContent } from '../lib/chatSearch';
@@ -200,13 +200,17 @@ export const ChatView: React.FC<ChatViewProps> = ({
   };
 
   useEffect(() => {
-    if (messages.length > 0 && isNearBottomRef.current) {
+    if (!isTurnRunning && messages.length > 0 && isNearBottomRef.current) {
       virtualizer.scrollToIndex(messages.length - 1, { align: 'end' });
     }
-  }, [messages.length, virtualizer]);
+  }, [isTurnRunning, messages.length, virtualizer]);
 
   const swarmProgress = toolCalls.find((tool) => tool.swarmProgress)?.swarmProgress;
   const backgroundJobs = toolCalls.find(tool => tool.jobIds?.length);
+  const activeToolCalls = isTurnRunning
+    ? toolCalls.filter((tool) =>
+      !tool.swarmProgress && !tool.jobIds?.length && (tool.status === 'called' || tool.status === 'running'))
+    : [];
   useEffect(() => {
     const el = scrollContainerRef.current;
     if (
@@ -232,8 +236,20 @@ export const ChatView: React.FC<ChatViewProps> = ({
     el.scrollTop = el.scrollHeight;
   };
 
-  const activeToolCalls = toolCalls.filter((tool) => !tool.swarmProgress && !tool.jobIds?.length && (tool.status === 'called' || tool.status === 'running'));
   const thinkingContent = visibleThinkingContent(streamingThinking);
+  const showThinkingSummary = isTurnRunning && (isThinkingStreaming || Boolean(thinkingContent));
+  const thinkingHeader = showThinkingSummary && (
+    <>
+      <Brain aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-indigo-400" />
+      <span className="font-medium text-slate-200">思考摘要</span>
+      {isThinkingStreaming && (
+        <span role="status" className="inline-flex items-center gap-1 rounded bg-indigo-500/20 px-1.5 py-0.5 text-[11px] text-indigo-300">
+          <Loader2 aria-hidden="true" className="h-3 w-3 motion-safe:animate-spin" />
+          正在思考
+        </span>
+      )}
+    </>
+  );
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
@@ -440,7 +456,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
                   ? controlPlaneAvailable
                     ? '适用于日常办公、文档整理、授权目录浏览（list_authorized_directory）与按次确认的本地 Shell 指令（run_shell）。需要切换工程代码开发时可点击左下角“日常模式”菜单或输入 /dev。'
                     : '适用于日常办公、文档整理与授权目录浏览。当前为只读连接（无控制面），本地 Shell 审批暂不可用，可在底部状态栏切换为托管模式后启用。'
-                  : '适用于代码分析、多代理规划与文件修改验证。如需进入“日常助手”处理日常办公或受控 Shell 任务，可点击左侧“日常助手”、左下角“开发模式”菜单或输入 /daily；输入 /plan 可开启只读规划模式。'}
+                  : '适用于代码分析、多代理协作和验证。可在主会话执行受控 Shell；输入 /plan 可开启只读规划模式。'}
               </p>
             </div>
           )
@@ -492,29 +508,46 @@ export const ChatView: React.FC<ChatViewProps> = ({
             <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-600/20 text-indigo-300">
               {isTurnRunning ? <Loader2 className="h-4 w-4 animate-spin" /> : <Bot className="h-4 w-4" />}
             </div>
-            <div className="max-w-[85%] flex-1 rounded-xl border border-slate-800/80 bg-slate-900/80 px-4 py-3">
-              {thinkingContent && (
-                <details open={isThinkingStreaming} className="mb-2 rounded-lg border border-slate-800 bg-slate-950/60">
-                  <summary className="cursor-pointer px-2.5 py-1.5 text-xs text-slate-400">
-                    {isThinkingStreaming ? '正在思考...' : '思考过程'}
-                  </summary>
-                  <div className="border-t border-slate-800 px-3 py-2 text-xs text-slate-300 whitespace-pre-wrap">
-                    {thinkingContent}
-                  </div>
-                </details>
+            <div
+              className="min-w-0 max-w-[85%] flex-1 rounded-xl border border-slate-800/80 bg-slate-900/80 px-4 py-3"
+              data-testid="streaming-assistant-reply"
+            >
+              {showThinkingSummary && (
+                <div className={`rounded-lg border border-slate-800 bg-slate-900/70 text-xs${streamingContent ? ' mb-2' : ''}`}>
+                  {thinkingContent ? (
+                    <details open={isThinkingStreaming} className="group">
+                      <summary className="flex cursor-pointer list-none flex-wrap items-center gap-2 rounded-lg px-3 py-2 hover:bg-slate-800/50 [&::-webkit-details-marker]:hidden">
+                        <ChevronRight aria-hidden="true" className="h-3.5 w-3.5 shrink-0 text-slate-400 group-open:rotate-90" />
+                        {thinkingHeader}
+                      </summary>
+                      <div className="max-h-36 overflow-y-auto whitespace-pre-wrap break-words border-t border-slate-800 px-3 py-2 leading-relaxed text-slate-300">
+                        {thinkingContent}
+                      </div>
+                    </details>
+                  ) : (
+                    <div className="flex flex-wrap items-center gap-2 px-3 py-2">
+                      {thinkingHeader}
+                    </div>
+                  )}
+                </div>
               )}
               {streamingContent ? (
                 <MarkdownRenderer content={streamingContent} />
-              ) : !swarmProgress && !backgroundJobs && (
+              ) : !showThinkingSummary && activeToolCalls.length === 0 && !swarmProgress && !backgroundJobs && (
                 <span className="text-xs text-slate-400">正在处理请求...</span>
               )}
+              {activeToolCalls.length > 0 && (
+                <div className={streamingContent || showThinkingSummary ? 'mt-2 space-y-1' : 'space-y-1'}>
+                  {activeToolCalls.map((tool) => <ToolCallCard key={tool.key} tool={tool} />)}
+                </div>
+              )}
               {swarmProgress && (
-                <div className={streamingContent ? 'mt-2' : undefined}>
+                <div className={streamingContent || showThinkingSummary ? 'mt-2' : undefined}>
                   <SwarmProgressCard key={swarmProgress.batchId} progress={swarmProgress} />
                 </div>
               )}
               {backgroundJobs?.jobIds && (
-                <div className={streamingContent ? 'mt-2' : undefined}>
+                <div className={streamingContent || showThinkingSummary ? 'mt-2' : undefined}>
                   <BackgroundJobCard key={backgroundJobs.key} jobIds={backgroundJobs.jobIds} />
                 </div>
               )}
@@ -626,19 +659,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
       </div>
 
-      {/* Keep transient tool rows outside the transcript and reserve their slot for the turn. */}
-      {isTurnRunning && (
-        <div className="chat-gutter relative z-10 h-11 shrink-0" data-testid="turn-tool-dock">
-          <div className="relative h-full">
-            {activeToolCalls.length > 0 && (
-              <div className="absolute inset-x-0 bottom-1 max-h-[min(35vh,16rem)] overflow-y-auto overscroll-contain rounded-lg bg-slate-950">
-                {activeToolCalls.map(tool => <ToolCallCard key={tool.key} tool={tool} />)}
-              </div>
-            )}
-          </div>
-        </div>
-      )}
-
       {turns.length > 0 && (
         <ChatTurnNavigation
           key={`${sessionId}:${conversationId}`}
@@ -653,7 +673,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
           type="button"
           onClick={scrollToBottom}
           aria-label="回到底部"
-          className={`absolute ${isTurnRunning ? 'bottom-14' : 'bottom-4'} right-8 inline-flex items-center gap-1 rounded-full border border-slate-700 bg-slate-900/95 px-3 py-1.5 text-xs font-medium text-slate-200 shadow-lg hover:bg-slate-800`}
+          className="absolute bottom-4 right-8 inline-flex items-center gap-1 rounded-full border border-slate-700 bg-slate-900/95 px-3 py-1.5 text-xs font-medium text-slate-200 shadow-lg hover:bg-slate-800"
         >
           <ArrowDown className="h-3.5 w-3.5" />
           回到底部

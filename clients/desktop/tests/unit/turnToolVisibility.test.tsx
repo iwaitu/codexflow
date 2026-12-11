@@ -124,6 +124,46 @@ describe('turn tool visibility lifecycle', () => {
     expect(answer).not.toHaveProperty('toolHistory');
   });
 
+  it('replaces each progress summary and saves only the formal reply', () => {
+    const store = useAppStore.getState();
+    store.applySseEvent({ id: 1, event: 'content', data: { content: '检查服务', replace: true } });
+    store.applySseEvent({ id: 2, event: 'thinking_content', data: { content: '核对代理', replace: true, clearContent: true } });
+    expect(useAppStore.getState().streamingContent).toBe('');
+    expect(useAppStore.getState().streamingThinking).toBe('核对代理');
+
+    store.applySseEvent({ id: 3, event: 'thinking_content', data: { content: '验证 HTTPS', replace: true } });
+    expect(useAppStore.getState().streamingThinking).toBe('验证 HTTPS');
+    store.applySseEvent({ id: 4, event: 'content', data: { content: '容器已启动', replace: true } });
+    store.applySseEvent({ id: 5, event: 'content', data: { content: '修复', replace: true } });
+    store.applySseEvent({ id: 6, event: 'content', data: { content: '已完成。' } });
+    expect(useAppStore.getState().streamingContent).toBe('修复已完成。');
+    expect(useAppStore.getState().streamingThinking).toBe('');
+
+    store.applySseEvent({ id: 7, event: 'done', data: { source: 'UserChat' } });
+    expect(useAppStore.getState().messages.at(-1)).toMatchObject({ content: '修复已完成。' });
+    expect(useAppStore.getState().messages.at(-1)).not.toHaveProperty('thinkingContent');
+  });
+
+  it('shows a live thinking status before text arrives and removes it when the reply starts', () => {
+    const props = { ...createChatProps(), isTurnRunning: true };
+    const { rerender } = render(<ChatView {...props} isThinkingStreaming />);
+    const reply = screen.getByTestId('streaming-assistant-reply');
+    expect(within(reply).getByRole('status')).toHaveTextContent('正在思考');
+    expect(within(reply).queryByText('正在处理请求...')).not.toBeInTheDocument();
+
+    rerender(<ChatView {...props} isThinkingStreaming streamingThinking="正在核对结果" />);
+    expect(within(reply).getByText('思考摘要').closest('details')).toHaveAttribute('open');
+    expect(within(reply).getByText('正在核对结果')).toBeVisible();
+
+    rerender(<ChatView {...props} streamingThinking="正在核对结果" />);
+    expect(within(reply).getByText('思考摘要').closest('details')).not.toHaveAttribute('open');
+    expect(within(reply).queryByRole('status')).not.toBeInTheDocument();
+
+    rerender(<ChatView {...props} streamingContent="核对已完成。" />);
+    expect(within(reply).getByText('核对已完成。')).toBeVisible();
+    expect(within(reply).queryByText('思考摘要')).not.toBeInTheDocument();
+  });
+
   it('renders real subtask transitions instead of a generic log and keeps completed progress during synthesis', () => {
     const progress: SwarmProgress = {
       batchId: 'swarm:0123456789abcdef0123456789abcdef',
@@ -331,43 +371,75 @@ describe('turn tool visibility lifecycle', () => {
     expect(useAppStore.getState().jobActivity).toEqual({});
   });
 
-  it('renders only pending and running tools and removes them as soon as they finish', () => {
+  it('shows the latest shell checkpoint inside a collapsed daily reply', () => {
+    const tool: UiToolCall = {
+      ...createSampleToolCalls()[1]!,
+      status: 'running',
+      outputStdout: '证书已签发\n正在等待 HTTPS 就绪',
+    };
+    render(<ChatView {...createChatProps()} workMode="Daily" isTurnRunning toolCalls={[tool]} />);
+    const reply = screen.getByTestId('streaming-assistant-reply');
+    expect(within(reply).getByText('正在等待 HTTPS 就绪')).toBeVisible();
+    expect(within(reply).queryByText('证书已签发')).not.toBeInTheDocument();
+    fireEvent.click(within(reply).getByRole('button', { name: /运行命令/ }));
+    expect(within(reply).getByText(/证书已签发/)).toBeVisible();
+  });
+
+  it('shows friendly tool names with distinct icons and preserves the raw name on hover', () => {
+    const examples = [
+      ['run_shell', '运行命令', 'terminal'],
+      ['browser_navigate', '打开网页', 'globe'],
+      ['computer_screenshot', '屏幕截图', 'camera'],
+      ['ivilson_read', '读取文件', 'file-text'],
+      ['mcp__example__verify', 'mcp__example__verify', 'plug'],
+    ] as const;
+    const toolCalls = examples.map(([name]) => ({ ...createSampleToolCalls()[0]!, key: name, name, status: 'running' as const }));
+    render(<ChatView {...createChatProps()} isTurnRunning toolCalls={toolCalls} />);
+    const reply = screen.getByTestId('streaming-assistant-reply');
+    for (const [name, label, icon] of examples) {
+      const row = within(reply).getByRole('button', { name: `${label} 运行中` });
+      expect(row).toHaveAttribute('title', name);
+      expect(row.querySelector(`svg.lucide-${icon}[aria-hidden="true"]`)).toBeInTheDocument();
+    }
+  });
+
+  it('renders pending and running tools inside the streaming reply and removes them when finished', () => {
     const toolCalls: UiToolCall[] = [
       ...createSampleToolCalls(),
-      { ...createSampleToolCalls()[0]!, key: 'in-flight', name: 'computer_act', status: 'running' },
+      { ...createSampleToolCalls()[0]!, key: 'in-flight', name: 'computer_act', status: 'running', outputStdout: '正在检查窗口' },
       { ...createSampleToolCalls()[0]!, key: 'asked', name: 'computer_screen_info', status: 'called' },
       { ...createSampleToolCalls()[0]!, key: 'failed', name: 'computer_screenshot', status: 'failed', outputStderr: 'capture failed' },
     ];
-    const baseProps = { ...createChatProps(), toolCalls, streamingContent: '正文保持原位' };
+    const baseProps = { ...createChatProps(), toolCalls, workMode: 'Daily' as const, streamingContent: '正文保持原位' };
 
     const { rerender } = render(<ChatView {...baseProps} isTurnRunning={true} />);
-    expect(screen.queryByText('ivilson_read')).not.toBeInTheDocument();
-    expect(screen.queryByText('run_shell')).not.toBeInTheDocument();
-    const dock = screen.getByTestId('turn-tool-dock');
-    const reply = screen.getByText('正文保持原位');
-    const transcript = reply.closest('.conversation-scroll') as HTMLElement;
-    expect(transcript.contains(dock)).toBe(false);
-    expect(reply.compareDocumentPosition(dock) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-    expect(within(dock).getByText('computer_act')).toBeVisible();
-    const scrollWrite = vi.spyOn(transcript, 'scrollTop', 'set');
-    expect(screen.getByText('computer_screen_info')).toBeVisible();
-    expect(screen.queryByText('computer_screenshot')).not.toBeInTheDocument();
+    expect(screen.queryByTitle('ivilson_read')).not.toBeInTheDocument();
+    expect(screen.queryByTitle('run_shell')).not.toBeInTheDocument();
+    const bubble = screen.getByTestId('streaming-assistant-reply');
+    const reply = within(bubble).getByText('正文保持原位');
+    const runningTool = within(bubble).getByRole('button', { name: /操作桌面/ });
+    expect(runningTool).toBeVisible();
+    expect(runningTool).toHaveAttribute('title', 'computer_act');
+    expect(runningTool.querySelector('.lucide-mouse-pointer-2')).toBeInTheDocument();
+    fireEvent.click(runningTool);
+    expect(within(bubble).getByText('正在检查窗口')).toBeVisible();
+    expect(within(bubble).getByText('查看屏幕')).toBeVisible();
+    expect(screen.queryByTestId('turn-tool-dock')).not.toBeInTheDocument();
+    expect(screen.queryByText('屏幕截图')).not.toBeInTheDocument();
     expect(screen.queryByText('capture failed')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /工具历史/ })).not.toBeInTheDocument();
 
     const finished = toolCalls.map((tool) => ({ ...tool, status: 'completed' as const }));
     rerender(<ChatView {...baseProps} toolCalls={finished} isTurnRunning={true} />);
-    expect(screen.queryByText('computer_act')).not.toBeInTheDocument();
-    expect(screen.queryByText('computer_screen_info')).not.toBeInTheDocument();
+    expect(screen.queryByText('操作桌面')).not.toBeInTheDocument();
+    expect(screen.queryByText('查看屏幕')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /工具历史/ })).not.toBeInTheDocument();
 
     rerender(<ChatView {...baseProps} toolCalls={[...finished, { ...toolCalls[2]!, key: 'next', name: 'next_tool' }]} isTurnRunning />);
-    expect(within(dock).getByText('next_tool')).toBeVisible();
+    expect(within(bubble).getByText('next_tool')).toBeVisible();
     expect(screen.getByText('正文保持原位')).toBe(reply);
-    expect(scrollWrite).not.toHaveBeenCalled();
-    scrollWrite.mockRestore();
     rerender(<ChatView {...baseProps} isTurnRunning={false} />);
-    expect(screen.queryByText('ivilson_read')).not.toBeInTheDocument();
-    expect(screen.queryByText('computer_act')).not.toBeInTheDocument();
+    expect(screen.queryByTitle('ivilson_read')).not.toBeInTheDocument();
+    expect(screen.queryByText('操作桌面')).not.toBeInTheDocument();
   });
 });

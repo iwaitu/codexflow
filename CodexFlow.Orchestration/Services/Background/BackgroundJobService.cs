@@ -94,6 +94,14 @@ namespace CodexFlow.Services.Background
         /// <returns>The newly created job identifier.</returns>
         public async Task<string> CreateJobAsync(string sessionId, string? taskId, string jobType, string payloadJson, bool startRunning = false)
         {
+            // Bind the notification before the queued job can be claimed.
+            var conversationId = TurnBackgroundJobs.GetOriginConversationId(sessionId, jobType);
+            if (!string.IsNullOrWhiteSpace(conversationId) && WorkerProjectionHelpers.ParseJson(payloadJson) is { } payload)
+            {
+                payload[TurnBackgroundJobs.OriginConversationKey] = conversationId;
+                payloadJson = payload.ToString(Formatting.None);
+            }
+
             var now = DateTime.UtcNow;
             var job = new BackgroundJob
             {

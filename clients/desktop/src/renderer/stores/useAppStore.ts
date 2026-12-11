@@ -20,6 +20,7 @@ import {
   type VerificationReceipt,
 } from '../lib/apiClient';
 import {
+  appendToolOutput,
   buildRecoveredSessionState,
   mergeSwarmProgress,
   normalizeApprovalFromRest,
@@ -467,13 +468,21 @@ function reduceSseEvent(
       const delta = String(evtData.content ?? evtData.text ?? '');
       set((s) => ({
         isTurnRunning: true,
-        streamingContent: s.streamingContent + delta,
+        streamingContent: evtData.replace === true ? delta : s.streamingContent + delta,
+        streamingTruncated: evtData.replace === true ? false : s.streamingTruncated,
+        streamingThinking: delta.trim() ? '' : s.streamingThinking,
+        isThinkingStreaming: delta.trim() ? false : s.isThinkingStreaming,
       }));
       return;
     }
 
     case 'thinking_start':
-      set({ isTurnRunning: true, isThinkingStreaming: true });
+      set({
+        isTurnRunning: true,
+        isThinkingStreaming: true,
+        streamingThinking: '',
+        ...(evtData.clearContent === true ? { streamingContent: '', streamingTruncated: false } : {}),
+      });
       return;
 
     case 'thinking_content': {
@@ -481,7 +490,8 @@ function reduceSseEvent(
       set((s) => ({
         isTurnRunning: true,
         isThinkingStreaming: true,
-        streamingThinking: s.streamingThinking + delta,
+        streamingThinking: evtData.replace === true ? delta : s.streamingThinking + delta,
+        ...(evtData.clearContent === true ? { streamingContent: '', streamingTruncated: false } : {}),
       }));
       return;
     }
@@ -490,7 +500,7 @@ function reduceSseEvent(
       const full = evtData.thinking_content as string | undefined;
       set((s) => ({
         isThinkingStreaming: false,
-        streamingThinking: full && full.length > s.streamingThinking.length ? full : s.streamingThinking,
+        streamingThinking: s.isThinkingStreaming && full && full.length > s.streamingThinking.length ? full : s.streamingThinking,
       }));
       return;
     }
@@ -645,8 +655,8 @@ function reduceSseEvent(
         copy[realIdx] = {
           ...target,
           status: target.status === 'completed' || target.status === 'failed' ? target.status : 'running',
-          outputStdout: target.outputStdout + (d.stdout ?? ''),
-          outputStderr: target.outputStderr + (d.stderr ?? ''),
+          outputStdout: appendToolOutput(target.name, target.outputStdout, d.stdout),
+          outputStderr: appendToolOutput(target.name, target.outputStderr, d.stderr),
           outputTruncated: target.outputTruncated || Boolean(d.throttled),
           suppressedLines: target.suppressedLines + Number(d.suppressedLines ?? 0),
         };
@@ -1074,14 +1084,13 @@ function reduceSseEvent(
         turnNotice: msg,
         turnConversationId: null,
         messages: (!s.turnConversationId || s.turnConversationId === s.activeConversationId) &&
-          (s.streamingContent || s.streamingThinking || swarmProgress || jobLinks)
+          (s.streamingContent || swarmProgress || jobLinks)
           ? [
               ...s.messages,
               {
                 id: `assistant-err-${Date.now()}`,
                 role: 'assistant',
                 content: s.streamingContent,
-                thinkingContent: s.streamingThinking || null,
                 swarmProgress,
                 jobIds: jobLinks?.jobIds,
                 jobBatchId: jobLinks?.key,
@@ -1110,12 +1119,11 @@ function reduceSseEvent(
         const swarmProgress = endSwarmProgress(s.toolCalls.find((tool) => tool.swarmProgress)?.swarmProgress);
         const jobLinks = s.toolCalls.find((tool) => tool.jobIds);
         if ((!s.turnConversationId || s.turnConversationId === s.activeConversationId) &&
-            (s.streamingContent || s.streamingThinking || swarmProgress || jobLinks)) {
+            (s.streamingContent || swarmProgress || jobLinks)) {
           nextMessages.push({
             id: `assistant-${evt.id ?? Date.now()}`,
             role: 'assistant',
             content: s.streamingContent || (d.source === 'cancelled' ? '（已取消本回合）' : ''),
-            thinkingContent: s.streamingThinking || null,
             swarmProgress,
             jobIds: jobLinks?.jobIds,
             jobBatchId: jobLinks?.key,

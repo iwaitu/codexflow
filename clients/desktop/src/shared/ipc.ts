@@ -171,6 +171,7 @@ export interface OpenLocalWorkspacePayload {
   path: string;
   name?: string;
   repositoryUrl?: string;
+  workMode?: 'Daily' | 'Development';
 }
 
 export interface OpenLocalWorkspaceResult {

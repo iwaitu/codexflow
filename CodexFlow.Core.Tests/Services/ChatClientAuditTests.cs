@@ -68,6 +68,17 @@ public sealed class ChatClientAuditTests
     }
 
     [Fact]
+    public void PasswordLabelInChatIsRedactedFromAuditPreview()
+    {
+        var logger = new CapturingLogger();
+        ChatClientAudit.LogInteraction(logger, "source", "sync",
+            [new ChatMessage(ChatRole.User, "root 密码：test value!")], null, "", "");
+        var line = Assert.Single(logger.Entries);
+        Assert.DoesNotContain("test value!", line.Message);
+        Assert.Contains("[REDACTED]", line.Message);
+    }
+
+    [Fact]
     public void LogInteraction_WhenOptionsAreMissing_PreservesNullFields()
     {
         var logger = new CapturingLogger();

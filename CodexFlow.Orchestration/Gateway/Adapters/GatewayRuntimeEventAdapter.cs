@@ -5,6 +5,7 @@
 using CodexFlow.Core.Gateway;
 using CodexFlow.Core.Runtime;
 using CodexFlow.Core.Telemetry;
+using System.Text;
 using System.Text.Json;
 
 namespace CodexFlow.Gateway.Adapters;
@@ -92,6 +93,22 @@ public sealed class GatewayRuntimeEventAdapter : IQueryRuntimeEventSink
     private readonly string? _messageId;
     private string? _conversationId;
     private long _seq;
+    private int? _assistantRound;
+    private int? _thinkingRound;
+    private bool _hasEarlierAssistantText;
+    private readonly StringBuilder _latestAssistantText = new();
+
+    internal string LatestAssistantText => _latestAssistantText.ToString();
+
+    internal string GetFinalAssistantText(string? runtimeFinalText)
+    {
+        var finalText = runtimeFinalText ?? string.Empty;
+        var latest = LatestAssistantText.Trim();
+        return _hasEarlierAssistantText && latest.Length > 0 &&
+               finalText.TrimEnd().EndsWith(latest, StringComparison.Ordinal)
+            ? LatestAssistantText
+            : finalText;
+    }
 
     /// <summary>
     /// Initializes the gateway runtime event adapter.
@@ -210,7 +227,7 @@ public sealed class GatewayRuntimeEventAdapter : IQueryRuntimeEventSink
             // 内容事件
             AssistantDeltaEvent e => (
                 GatewaySseEventType.Content,
-                (object)new Dictionary<string, object?> { ["type"] = "content", ["content"] = e.Delta, ["text"] = e.Delta }),
+                AssistantPayload(e)),
 
             // 思考事件
             ThinkingStartedEvent => (
@@ -219,7 +236,7 @@ public sealed class GatewayRuntimeEventAdapter : IQueryRuntimeEventSink
 
             ThinkingDeltaEvent e => (
                 GatewaySseEventType.ThinkingContent,
-                (object)new Dictionary<string, object?> { ["type"] = "thinking_content", ["content"] = e.Delta, ["text"] = e.Delta }),
+                ThinkingPayload(e)),
 
             ThinkingEndedEvent e => (
                 GatewaySseEventType.ThinkingEnd,
@@ -268,6 +285,34 @@ public sealed class GatewayRuntimeEventAdapter : IQueryRuntimeEventSink
             Seq = NextSeq(),
             Type = type,
             Payload = payload!
+        };
+    }
+
+    private Dictionary<string, object?> AssistantPayload(AssistantDeltaEvent evt)
+    {
+        var replace = _assistantRound != evt.Round;
+        if (replace)
+        {
+            _hasEarlierAssistantText |= _latestAssistantText.Length > 0;
+            _assistantRound = evt.Round;
+            _latestAssistantText.Clear();
+        }
+
+        _latestAssistantText.Append(evt.Delta);
+        return new Dictionary<string, object?>
+        {
+            ["type"] = "content", ["content"] = evt.Delta, ["text"] = evt.Delta, ["replace"] = replace
+        };
+    }
+
+    private Dictionary<string, object?> ThinkingPayload(ThinkingDeltaEvent evt)
+    {
+        var replace = _thinkingRound != evt.Round;
+        _thinkingRound = evt.Round;
+        return new Dictionary<string, object?>
+        {
+            ["type"] = "thinking_content", ["content"] = evt.Delta, ["text"] = evt.Delta,
+            ["replace"] = replace, ["clearContent"] = replace && _assistantRound is int previous && previous != evt.Round
         };
     }
 

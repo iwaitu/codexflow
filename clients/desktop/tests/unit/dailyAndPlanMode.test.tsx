@@ -321,7 +321,7 @@ describe('Daily/Development WorkMode, Slash /plan, and Script SHA-256 Approval',
         controlPlaneAvailable
         onSelectSession={vi.fn()}
         onSelectConversation={vi.fn()}
-        onCreateSession={vi.fn().mockResolvedValue(undefined)}
+        onOpenDailyFolder={vi.fn().mockResolvedValue(undefined)}
         onOpenDailyAssistant={onDailyAssistant}
         onOpenFolder={vi.fn().mockResolvedValue(undefined)}
         onRenameSession={vi.fn().mockResolvedValue(undefined)}
@@ -477,7 +477,7 @@ describe('Daily/Development WorkMode, Slash /plan, and Script SHA-256 Approval',
         controlPlaneAvailable
         onSelectSession={vi.fn()}
         onSelectConversation={vi.fn()}
-        onCreateSession={vi.fn().mockResolvedValue(undefined)}
+        onOpenDailyFolder={vi.fn().mockResolvedValue(undefined)}
         onOpenFolder={vi.fn().mockResolvedValue(undefined)}
         onRenameSession={vi.fn().mockResolvedValue(undefined)}
         onArchiveSession={vi.fn().mockResolvedValue(undefined)}

@@ -8,6 +8,7 @@ using System.Text;
 using CodexFlow.Core.Abstractions;
 using CodexFlow.Core.Execution;
 using CodexFlow.Core.Execution.Approval;
+using CodexFlow.Core.Gateway;
 using CodexFlow.Core.Models;
 using Microsoft.Extensions.Logging;
 
@@ -299,6 +300,8 @@ public sealed class RunShellTool(
                 launchArgv[i + 1] = authorization.EffectiveArgv[i];
             }
 
+            await using var outputThrottler = new ToolOutputEventThrottler(
+                _gate.Gateway, context.SessionId, Name, context.InvocationId ?? Guid.NewGuid().ToString("N"));
             var run = await session.RunAsync(
                 new IsolatedCommandRequest(
                     launchArgv,
@@ -306,10 +309,13 @@ public sealed class RunShellTool(
                     StdIn: stdIn,
                     Timeout: TimeSpan.FromSeconds(timeoutSeconds),
                     Env: envOverrides,
+                    OnOutput: line => outputThrottler.Append(line.Stream, ToolEventSanitizer.TruncateText(line.Text).Text),
                     PreResolvedExecutable: activeBackend == ExecutionBackend.Local,
                     ForceUtf8Encoding: true,
                     IsolateProcessGroup: true),
                 ct).ConfigureAwait(false);
+
+            await outputThrottler.FlushAsync(CancellationToken.None).ConfigureAwait(false);
 
             if (run.Status == IsolatedCommandStatus.TimedOut)
             {

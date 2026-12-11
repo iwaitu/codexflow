@@ -30,7 +30,8 @@ namespace CodexFlow.Application
             => GetOrCreateDefaultWorkspace(userId);
         Task<PageOf<IvilsonSession>> GetSessions(string userId, int page, int pageSize);
         Task<PageOf<IvilsonSession>> GetSessionsPaged(string userId, int page, int pageSize, bool includeArchived = false);
-        Task<(string SessionId, string WorkspaceName, bool Created)> CreateOrOpenExternalWorkspaceSession(string userId, string canonicalWorkspacePath, string? name = null);
+        Task<(string SessionId, string WorkspaceName, bool Created)> CreateOrOpenExternalWorkspaceSession(string userId, string canonicalWorkspacePath, string? name = null,
+            CodexFlow.Core.Models.SessionWorkMode workMode = CodexFlow.Core.Models.SessionWorkMode.Development);
         Task<IvilsonSession?> RenameSession(string sessionId, string userId, string name);
         Task<IvilsonSession?> SetSessionArchived(string sessionId, string userId, bool isArchived);
         Task<PageOf<IvilsonConversation>> GetSessionConversations(string sessionId, string userId, int page, int pageSize, bool includeArchived = false);

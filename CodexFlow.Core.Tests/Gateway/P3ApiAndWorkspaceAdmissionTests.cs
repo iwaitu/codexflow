@@ -485,6 +485,22 @@ public sealed class P3ApiAndWorkspaceAdmissionTests : IDisposable
         Assert.False(reopened!.Created);
         Assert.Equal(opened.SessionId, reopened.SessionId);
 
+        var dailyRequest = new OpenLocalWorkspaceRequest(projectDir, WorkMode: "Daily");
+        var dailyResponse = await controlClient.PostAsJsonAsync("/api/gateway/workspaces", dailyRequest);
+        dailyResponse.EnsureSuccessStatusCode();
+        var daily = await dailyResponse.Content.ReadFromJsonAsync<OpenLocalWorkspaceResponse>();
+        Assert.True(daily!.Created);
+        Assert.NotEqual(opened.SessionId, daily.SessionId);
+        Assert.Equal(opened.WorkspacePath, daily.WorkspacePath);
+        var dailySnapshot = await normalClient.GetFromJsonAsync<SessionSnapshotDto>($"/api/gateway/session/{daily.SessionId}/snapshot");
+        Assert.Equal("Daily", dailySnapshot!.Session.WorkMode);
+
+        var dailyReopen = await controlClient.PostAsJsonAsync("/api/gateway/workspaces", dailyRequest);
+        dailyReopen.EnsureSuccessStatusCode();
+        var dailyReopened = await dailyReopen.Content.ReadFromJsonAsync<OpenLocalWorkspaceResponse>();
+        Assert.False(dailyReopened!.Created);
+        Assert.Equal(daily.SessionId, dailyReopened.SessionId);
+
         // Deleting external workspace session removes DB record but NEVER deletes external folder on disk!
         var delResp = await normalClient.DeleteAsync($"/api/gateway/session/{opened.SessionId}");
         Assert.Equal(HttpStatusCode.OK, delResp.StatusCode);

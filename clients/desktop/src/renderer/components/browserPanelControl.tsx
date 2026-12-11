@@ -24,6 +24,7 @@ export function useBrowserPanelControl(sessionId: string | null, connectionKey: 
   const [responsive, setResponsive] = useState<boolean | null>(null);
   const [frameMatches, setFrameMatches] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [previewSize, setPreviewSize] = useState<ViewportSize | null>(null);
   const leaseRef = useRef<PanelLease | null>(null);
   const generation = useRef(0);
   const frameEpoch = useRef(0);
@@ -61,6 +62,7 @@ export function useBrowserPanelControl(sessionId: string | null, connectionKey: 
       const viewportHeight = Math.max(1, Math.floor(height * scale));
       if (viewportSize.current.viewportWidth === viewportWidth && viewportSize.current.viewportHeight === viewportHeight) return;
       viewportSize.current = { viewportWidth, viewportHeight };
+      setPreviewSize(viewportSize.current);
       if (responsiveLease.current) invalidateFrame();
     });
     observer.observe(element);
@@ -213,9 +215,15 @@ export function useBrowserPanelControl(sessionId: string | null, connectionKey: 
     }).finally(() => { queued.current -= 1; });
   };
 
+  const getPreview = useCallback(async () => {
+    if (!enabled || !sessionId || !previewSize || leaseRef.current) return null;
+    const res = await send(sessionId, { action: 'preview', ...previewSize });
+    return res.ok ? res.data?.frame ?? null : null;
+  }, [enabled, sessionId, previewSize, send]);
+
   const showing = enabled && active && leaseRef.current?.sessionId === sessionId;
   return { active: showing, busy, frame: showing ? frame : null, frameMatches, responsive, viewportElement,
-    error, run, stop, input, cancelQueuedInput };
+    error, run, stop, input, cancelQueuedInput, getPreview };
 }
 
 interface BrowserViewportProps {

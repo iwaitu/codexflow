@@ -10793,6 +10793,12 @@
               "null",
               "string"
             ]
+          },
+          "workMode": {
+            "type": [
+              "null",
+              "string"
+            ]
           }
         }
       },
