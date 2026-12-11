@@ -360,7 +360,7 @@ public static class CodexToolFunctionAdapterFactory
     private static AIFunction CreateForRunShell(ICodexTool tool, string description) =>
         AIFunctionFactory.Create(
             async (string script, string? shell = null, string? cwd = null, int? timeout_seconds = null,
-                   CancellationToken ct = default) =>
+                   string? ssh_destination = null, string? ssh_identity_file = null, CancellationToken ct = default) =>
             {
                 var args = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
                 {
@@ -368,6 +368,8 @@ public static class CodexToolFunctionAdapterFactory
                 };
                 if (!string.IsNullOrWhiteSpace(shell)) args["shell"] = shell;
                 if (!string.IsNullOrWhiteSpace(cwd)) args["cwd"] = cwd;
+                if (ssh_destination is not null) args["ssh_destination"] = ssh_destination;
+                if (ssh_identity_file is not null) args["ssh_identity_file"] = ssh_identity_file;
                 if (timeout_seconds.HasValue) args["timeout_seconds"] = timeout_seconds.Value;
                 return MarkResult(await tool.ExecuteAsync(args, ct).ConfigureAwait(false));
             },

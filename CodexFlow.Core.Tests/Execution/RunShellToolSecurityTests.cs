@@ -106,6 +106,7 @@ public sealed class RunShellToolSecurityTests : IDisposable
     [Theory]
     [InlineData(0, ToolResultStatus.Success)]
     [InlineData(7, ToolResultStatus.Failed)]
+    [InlineData(255, ToolResultStatus.Failed)]
     public async Task RunShellTool_ShouldSerializeExitCodeAndExportCount(int exitCode, ToolResultStatus status)
     {
         var workspace = Path.Combine(_root, "ws-result");
@@ -127,15 +128,26 @@ public sealed class RunShellToolSecurityTests : IDisposable
             : $"mkdir -p outputs; printf 'shell-proof\\n' > outputs/proof.txt; exit {exitCode}";
 
         using var invocation = accessor.Begin(CreateDailyContext(workspace, "inv-result"));
-        var result = await tool.ExecuteAsync(new Dictionary<string, object?> { ["script"] = script, ["shell"] = shell });
+        var arguments = new Dictionary<string, object?> { ["script"] = script, ["shell"] = shell };
+        var testingSsh = exitCode == 255 && OperatingSystem.IsMacOS();
+        if (testingSsh)
+        {
+            arguments["ssh_destination"] = "invalid/hostname";
+            arguments["script"] = "printf '%s' disk-space";
+        }
+
+        var result = await tool.ExecuteAsync(arguments);
 
         Assert.Equal(status, result.Status);
-        Assert.Equal("shell-proof", (await File.ReadAllTextAsync(Path.Combine(workspace, "outputs", "proof.txt"))).TrimEnd());
+        if (!testingSsh)
+        {
+            Assert.Equal("shell-proof", (await File.ReadAllTextAsync(Path.Combine(workspace, "outputs", "proof.txt"))).TrimEnd());
+        }
         var metadata = JsonSerializer.SerializeToElement(result, SourceGeneratedToolJsonContext.Default.CodexToolResult)
             .GetProperty("metadata");
         Assert.Equal(shell, metadata.GetProperty("shell").GetString());
         Assert.Equal(exitCode, metadata.GetProperty("exitCode").GetInt32());
-        Assert.Equal(1, metadata.GetProperty("exportedCount").GetInt32());
+        Assert.Equal(testingSsh ? 0 : 1, metadata.GetProperty("exportedCount").GetInt32());
     }
 
     [Fact]
