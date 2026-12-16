@@ -27,7 +27,7 @@ function PlanSummary({ plan, jobs, sessionId }: {
   });
   const completed = rows.filter(row => row.done).length;
   return (
-    <details open={plan.status !== 'Completed'} className="rounded-xl border border-slate-800">
+    <details open={plan.status !== 'Completed' && rows.length <= 8} className="rounded-xl border border-slate-800">
       <summary className="cursor-pointer px-3 py-2 text-slate-300">
         <span className="float-right ml-2 text-xs tabular-nums text-slate-400">
           {labels[plan.status] ?? plan.status}{rows.length > 0 && ` · ${completed}/${rows.length} 已完成`}
@@ -39,7 +39,7 @@ function PlanSummary({ plan, jobs, sessionId }: {
           aria-valuenow={completed} aria-valuemax={rows.length}>
           <div className="h-full bg-indigo-400 transition-all" style={{ width: `${completed / rows.length * 100}%` }} />
         </div>
-        <ol className="space-y-2 p-3">
+        <ol className="max-h-64 space-y-2 overflow-y-auto p-3">
           {rows.map(({ task, status, done, busy, warning, Icon }) => (
             <li key={task.id} className={`flex items-center gap-2 ${warning ? 'text-amber-400' : busy ? 'text-slate-100' : done ? 'text-slate-400' : 'text-slate-300'}`}>
               <Icon aria-hidden className={`h-4 w-4 shrink-0 ${busy ? 'motion-safe:animate-spin text-indigo-400' : ''}`} />
