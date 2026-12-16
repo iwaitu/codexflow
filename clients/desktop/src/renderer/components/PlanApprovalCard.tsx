@@ -1,3 +1,4 @@
+import { planTaskStatuses } from '../lib/planProgress';
 import React, { useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronRight, FileText, Play, X } from 'lucide-react';
@@ -59,17 +60,7 @@ export const PlanApprovalCard: React.FC<PlanApprovalCardProps> = ({
   const isLocal = executionBackend === 'Local';
   const planIdentity = planApprovalIdentity(plan);
   const approveLabel = t(exitPlanModeForExecution ? 'planPrompt.exitAndApprove' : 'planPrompt.agree');
-  const executionStatusByTask = new Map<string, string>();
-  // The session job list is ordered by creation time, newest first.
-  for (const job of jobs) {
-    if (
-      job.taskId && job.status && job.sessionId === sessionId &&
-      job.planArtifactId === plan.planArtifactId && job.planVersion === plan.version &&
-      job.planHash === plan.markdownHash && !executionStatusByTask.has(job.taskId)
-    ) {
-      executionStatusByTask.set(job.taskId, job.status);
-    }
-  }
+  const executionStatusByTask = planTaskStatuses(sessionId, plan, jobs);
 
   const submitAction = async (
     action: 'approve' | 'reject' | 'execute' | 'planOnly',

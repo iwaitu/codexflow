@@ -2,7 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { AlertTriangle, ArrowDown, Bot, Brain, ChevronDown, ChevronRight, ChevronUp, FolderPlus, Loader2, Plus, RefreshCw, Search, ShieldCheck, X } from 'lucide-react';
 import type { BrowserApprovalRequestDto, BusinessApprovalRequestDto, ComputerApprovalRequestDto } from '@shared/ipc';
-import type { PlanModeExitRequestState, SessionWorkMode } from '../lib/apiClient';
+import { DevelopmentProgress } from './DevelopmentProgress';
+import type { BackgroundJob, SessionPlan, PlanModeExitRequestState, SessionWorkMode } from '../lib/apiClient';
 import { applyCssHighlightsForSearch, clearCssHighlightsForSearch, findSessionSearchMatches, visibleThinkingContent } from '../lib/chatSearch';
 import type { UiMessage, UiPendingApproval, UiToolCall } from '../lib/sessionRecovery';
 import { BrowserApprovalCard } from './BrowserApprovalCard';
@@ -30,6 +31,8 @@ interface ChatViewProps {
   pendingBusinessApprovals?: BusinessApprovalRequestDto[];
   pendingBrowserApprovals?: BrowserApprovalRequestDto[];
   pendingComputerApprovals?: ComputerApprovalRequestDto[];
+  executionPlan?: SessionPlan | null;
+  jobs?: readonly BackgroundJob[];
   hasCurrentPlan?: boolean;
   controlPlaneAvailable: boolean;
   workMode?: SessionWorkMode;
@@ -68,6 +71,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   pendingBusinessApprovals = [],
   pendingBrowserApprovals = [],
   pendingComputerApprovals = [],
+  executionPlan,
+  jobs,
   hasCurrentPlan = false,
   controlPlaneAvailable,
   workMode = 'Development',
@@ -207,6 +212,12 @@ export const ChatView: React.FC<ChatViewProps> = ({
 
   const swarmProgress = toolCalls.find((tool) => tool.swarmProgress)?.swarmProgress;
   const backgroundJobs = toolCalls.find(tool => tool.jobIds?.length);
+  const thinkingContent = visibleThinkingContent(streamingThinking);
+  const showReply = Boolean(isTurnRunning || streamingContent || thinkingContent);
+  const showExecution = workMode === 'Development';
+  const liveJobs = showExecution ? jobs?.filter(job => job.sessionId === sessionId && job.jobId &&
+    !(showReply && backgroundJobs?.jobIds?.includes(job.jobId)) &&
+    (job.status === 'Running' || job.status === 'Queued' || job.status === 'WaitingUser' || job.waitingUser)) ?? [] : [];
   const activeToolCalls = isTurnRunning
     ? toolCalls.filter((tool) =>
       !tool.swarmProgress && !tool.jobIds?.length && (tool.status === 'called' || tool.status === 'running'))
@@ -223,6 +234,8 @@ export const ChatView: React.FC<ChatViewProps> = ({
   }, [
     streamingContent,
     streamingThinking,
+    executionPlan,
+    liveJobs.length,
     pendingApprovals.length,
     pendingBusinessApprovals.length,
     isTurnRunning,
@@ -236,7 +249,6 @@ export const ChatView: React.FC<ChatViewProps> = ({
     el.scrollTop = el.scrollHeight;
   };
 
-  const thinkingContent = visibleThinkingContent(streamingThinking);
   const showThinkingSummary = isTurnRunning && (isThinkingStreaming || Boolean(thinkingContent));
   const thinkingHeader = showThinkingSummary && (
     <>
@@ -502,7 +514,7 @@ export const ChatView: React.FC<ChatViewProps> = ({
         </div>
       )}
 
-      {(isTurnRunning || streamingContent || thinkingContent) && (
+      {showReply && (
         <div className="mt-3 space-y-3">
           <div className="flex gap-3">
             <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-indigo-600/20 text-indigo-300">
@@ -554,6 +566,16 @@ export const ChatView: React.FC<ChatViewProps> = ({
             </div>
           </div>
         </div>
+      )}
+
+      {showExecution && sessionId && (executionPlan || liveJobs.length > 0) && (
+        <DevelopmentProgress
+          key={sessionId}
+          sessionId={sessionId}
+          plan={executionPlan}
+          jobs={jobs ?? []}
+          liveJobs={liveJobs}
+        />
       )}
 
       {pendingApprovals.length > 0 && (
