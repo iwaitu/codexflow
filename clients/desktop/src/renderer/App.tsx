@@ -1577,6 +1577,8 @@ export const App: React.FC = () => {
                     pendingBrowserApprovals={pendingBrowserApprovals}
                     pendingComputerApprovals={pendingComputerApprovals}
                     hasCurrentPlan={Boolean(currentPlan)}
+                    executionPlan={executionPlan}
+                    jobs={jobs}
                     controlPlaneAvailable={controlPlaneAvailable}
                     workMode={activeWorkMode}
                     planModeActive={planModeActive}

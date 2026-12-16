@@ -54,9 +54,12 @@ export function BackgroundJobCard({ jobIds }: { jobIds: string[] }) {
     (action.pending ? t('jobs.submitting') : action.error);
   const failureSummary = singleJob?.status === 'Failed' && singleJob.failure?.code === 'provider_transport_failed'
     ? t('jobs.modelRequestFailed') : summary;
+  const progress = Number(singleJob?.progress);
   const headerStatus = candidate
     ? [t('jobs.originalBlocked'), checkStatus || (check && candidateCheckLabel(check, t))].filter(Boolean).join(' · ')
-    : failureSummary;
+    : singleJob?.status === 'Running' && progress > 0 && progress < 100
+      ? `${failureSummary} · ${progress}%`
+      : failureSummary;
 
   return (
     <div data-testid="background-job-card" className="min-w-0 rounded-lg border border-slate-800 bg-slate-950/50 text-xs">

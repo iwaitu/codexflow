@@ -1,6 +1,6 @@
 {
   "name": "codexflow-desktop",
-  "version": "0.2.25",
+  "version": "0.2.26",
   "private": true,
   "description": "CodexFlow Electron desktop client MVP",
   "main": "./out/main/index.js",
@@ -68,5 +68,10 @@
     "typescript-eslint": "^8.33.1",
     "vitest": "^3.2.4",
     "zustand": "^5.0.5"
+  },
+  "overrides": {
+    "electron-updater": {
+      "semver": "7.8.6"
+    }
   }
 }
