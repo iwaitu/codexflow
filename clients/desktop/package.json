@@ -68,5 +68,10 @@
     "typescript-eslint": "^8.33.1",
     "vitest": "^3.2.4",
     "zustand": "^5.0.5"
+  },
+  "overrides": {
+    "electron-updater": {
+      "semver": "7.8.6"
+    }
   }
 }
