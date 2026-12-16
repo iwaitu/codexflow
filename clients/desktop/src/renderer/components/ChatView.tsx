@@ -215,8 +215,9 @@ export const ChatView: React.FC<ChatViewProps> = ({
   const thinkingContent = visibleThinkingContent(streamingThinking);
   const showReply = Boolean(isTurnRunning || streamingContent || thinkingContent);
   const showExecution = workMode === 'Development';
+  const linkedJobs = useMemo(() => new Set(messages.flatMap(message => message.jobIds ?? [])), [messages]);
   const liveJobs = showExecution ? jobs?.filter(job => job.sessionId === sessionId && job.jobId &&
-    !(showReply && backgroundJobs?.jobIds?.includes(job.jobId)) &&
+    !linkedJobs.has(job.jobId) && !(showReply && backgroundJobs?.jobIds?.includes(job.jobId)) &&
     (job.status === 'Running' || job.status === 'Queued' || job.status === 'WaitingUser' || job.waitingUser)) ?? [] : [];
   const activeToolCalls = isTurnRunning
     ? toolCalls.filter((tool) =>
