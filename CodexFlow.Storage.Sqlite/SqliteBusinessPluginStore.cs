@@ -151,7 +151,9 @@ public sealed class SqliteBusinessPluginStore(SqliteConnectionFactory connection
             return new PluginConnectionSaveResult(false);
         }
 
-        await ExecuteAsync(db, transaction, "UPDATE BusinessPlugins SET UpdatedAtUtc = $now WHERE Id = $plugin;", ct,
+        await ExecuteAsync(db, transaction, connection.IsLocalStdio()
+            ? "UPDATE BusinessPlugins SET ActiveSnapshotId = NULL, LastDiscoveredAtUtc = NULL, UpdatedAtUtc = $now WHERE Id = $plugin;"
+            : "UPDATE BusinessPlugins SET UpdatedAtUtc = $now WHERE Id = $plugin;", ct,
             ("$now", plugin.UpdatedAtUtc), ("$plugin", plugin.Id));
         if (newCredential is not null)
         {

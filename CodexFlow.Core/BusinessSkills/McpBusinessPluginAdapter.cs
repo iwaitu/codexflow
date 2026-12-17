@@ -16,18 +16,20 @@ using ModelContextProtocol.Protocol;
 namespace CodexFlow.Core.BusinessSkills;
 
 /// <summary>
-/// P2 正式 MCP 远程 Streamable HTTP (锁定 2025-11-25) 适配器：
+/// MCP Streamable HTTP 与本地 stdio (锁定 2025-11-25) 适配器：
 /// 接入 OutboundTargetPolicyGuard，禁用客户端 sampling/roots/elicitation 回调，
 /// 区分传输/协议/isError 失败并严格执行只读有限重试与非只读 OutcomeUnknown 规则。
 /// </summary>
-public sealed class McpBusinessPluginAdapter
+public sealed partial class McpBusinessPluginAdapter
 {
     private readonly OutboundTargetPolicyGuard _targetGuard;
+    private readonly ILocalMcpHost? _localHost;
 
-    public McpBusinessPluginAdapter(OutboundTargetPolicyGuard targetGuard)
+    public McpBusinessPluginAdapter(OutboundTargetPolicyGuard targetGuard, ILocalMcpHost? localHost = null)
     {
         ArgumentNullException.ThrowIfNull(targetGuard);
         _targetGuard = targetGuard;
+        _localHost = localHost;
     }
 
     public async Task<McpDiscoveryResult> DiscoverAsync(
@@ -80,6 +82,11 @@ public sealed class McpBusinessPluginAdapter
                 ErrorCode = BusinessSkillErrorCodes.UnsupportedSchema,
                 ErrorMessage = $"MCP capability '{request.Capability.Summary.Id}' is not executable."
             };
+        }
+
+        if (request.ProtectedStdio is not null)
+        {
+            return await InvokeStdioAsync(request, toolName, ct).ConfigureAwait(false);
         }
 
         if (!Uri.TryCreate(request.SourceUrl, UriKind.Absolute, out var endpoint))
@@ -141,99 +148,7 @@ public sealed class McpBusinessPluginAdapter
             try
             {
                 client = await ConnectLockedClientAsync(endpoint, httpClient, loggerFactory, ct).ConfigureAwait(false);
-                if (!string.Equals(client.NegotiatedProtocolVersion, BusinessSkillDefaults.LockedMcpProtocolVersion, StringComparison.Ordinal))
-                {
-                    return new CapabilityExecutionResult
-                    {
-                        Success = false,
-                        ErrorCode = BusinessSkillErrorCodes.UnsupportedProtocol,
-                        ErrorMessage = $"Negotiated MCP version '{client.NegotiatedProtocolVersion}' does not match '{BusinessSkillDefaults.LockedMcpProtocolVersion}'.",
-                        RequestsConsumed = requestsConsumed,
-                        RetriesConsumed = retriesConsumed
-                    };
-                }
-
-                var callResult = await client.CallToolAsync(
-                    new CallToolRequestParams
-                    {
-                        Name = toolName,
-                        Arguments = request.Arguments.Count > 0
-                            ? new Dictionary<string, JsonElement>(request.Arguments, StringComparer.Ordinal)
-                            : new Dictionary<string, JsonElement>(StringComparer.Ordinal)
-                    },
-                    ct).ConfigureAwait(false);
-
-                var textBlocks = callResult.Content?
-                    .OfType<TextContentBlock>()
-                    .Select(static b => b.Text)
-                    .Where(static t => !string.IsNullOrEmpty(t))
-                    .ToArray() ?? [];
-
-                JsonElement? structured = callResult.StructuredContent?.Clone();
-                var rawText = textBlocks.Length > 0 ? string.Join('\n', textBlocks) : null;
-
-                if (structured.HasValue)
-                {
-                    var byteSize = Encoding.UTF8.GetByteCount(structured.Value.GetRawText());
-                    if (byteSize > BusinessSkillDefaults.MaxSingleResponseBytes)
-                    {
-                        return new CapabilityExecutionResult
-                        {
-                            Success = false,
-                            ErrorCode = BusinessSkillErrorCodes.BudgetExceeded,
-                            ErrorMessage = "MCP tool structured response exceeded 10 MiB limit.",
-                            RequestsConsumed = requestsConsumed,
-                            RetriesConsumed = retriesConsumed
-                        };
-                    }
-                }
-
-                if (callResult.IsError == true)
-                {
-                    return new CapabilityExecutionResult
-                    {
-                        Success = false,
-                        IsToolError = true,
-                        ErrorCode = BusinessSkillErrorCodes.ValidationFailed,
-                        ErrorMessage = rawText ?? "MCP tool reported isError=true.",
-                        PayloadJson = structured,
-                        RawText = rawText,
-                        RequestsConsumed = requestsConsumed,
-                        RetriesConsumed = retriesConsumed
-                    };
-                }
-
-                BusinessCapabilityResponseHelpers.EvaluateResponseContract(
-                    structured,
-                    request.ResponseContract,
-                    out var contractSatisfied,
-                    out var createdId,
-                    out var contractFailure);
-
-                if (!contractSatisfied)
-                {
-                    return new CapabilityExecutionResult
-                    {
-                        Success = false,
-                        ErrorCode = BusinessSkillErrorCodes.ValidationFailed,
-                        ErrorMessage = contractFailure,
-                        PayloadJson = structured,
-                        RawText = rawText,
-                        RequestsConsumed = requestsConsumed,
-                        RetriesConsumed = retriesConsumed
-                    };
-                }
-
-                return new CapabilityExecutionResult
-                {
-                    Success = true,
-                    PayloadJson = structured,
-                    RawText = rawText,
-                    CreatedId = createdId,
-                    RequestsConsumed = requestsConsumed,
-                    RetriesConsumed = retriesConsumed,
-                    PagesFetched = 1
-                };
+                return await CallConnectedAsync(client, request, toolName, requestsConsumed, retriesConsumed, ct).ConfigureAwait(false);
             }
             catch (UnsupportedProtocolVersionException ex)
             {
@@ -375,6 +290,105 @@ public sealed class McpBusinessPluginAdapter
         };
     }
 
+    private static async Task<CapabilityExecutionResult> CallConnectedAsync(
+        McpClient client, CapabilityExecutionRequest request, string toolName,
+        int requestsConsumed, int retriesConsumed, CancellationToken ct)
+    {
+        if (!string.Equals(client.NegotiatedProtocolVersion, BusinessSkillDefaults.LockedMcpProtocolVersion, StringComparison.Ordinal))
+        {
+            return new CapabilityExecutionResult
+            {
+                Success = false,
+                ErrorCode = BusinessSkillErrorCodes.UnsupportedProtocol,
+                ErrorMessage = $"Negotiated MCP version '{client.NegotiatedProtocolVersion}' does not match '{BusinessSkillDefaults.LockedMcpProtocolVersion}'.",
+                RequestsConsumed = requestsConsumed,
+                RetriesConsumed = retriesConsumed
+            };
+        }
+
+        var callResult = await client.CallToolAsync(
+            new CallToolRequestParams
+            {
+                Name = toolName,
+                Arguments = request.Arguments.Count > 0
+                    ? new Dictionary<string, JsonElement>(request.Arguments, StringComparer.Ordinal)
+                    : new Dictionary<string, JsonElement>(StringComparer.Ordinal)
+            },
+            ct).ConfigureAwait(false);
+
+        var textBlocks = callResult.Content?
+            .OfType<TextContentBlock>()
+            .Select(static b => b.Text)
+            .Where(static t => !string.IsNullOrEmpty(t))
+            .ToArray() ?? [];
+
+        JsonElement? structured = callResult.StructuredContent?.Clone();
+        var rawText = textBlocks.Length > 0 ? string.Join('\n', textBlocks) : null;
+
+        if (structured.HasValue)
+        {
+            var byteSize = Encoding.UTF8.GetByteCount(structured.Value.GetRawText());
+            if (byteSize > BusinessSkillDefaults.MaxSingleResponseBytes)
+            {
+                return new CapabilityExecutionResult
+                {
+                    Success = false,
+                    ErrorCode = BusinessSkillErrorCodes.BudgetExceeded,
+                    ErrorMessage = "MCP tool structured response exceeded 10 MiB limit.",
+                    RequestsConsumed = requestsConsumed,
+                    RetriesConsumed = retriesConsumed
+                };
+            }
+        }
+
+        if (callResult.IsError == true)
+        {
+            return new CapabilityExecutionResult
+            {
+                Success = false,
+                IsToolError = true,
+                ErrorCode = BusinessSkillErrorCodes.ValidationFailed,
+                ErrorMessage = rawText ?? "MCP tool reported isError=true.",
+                PayloadJson = structured,
+                RawText = rawText,
+                RequestsConsumed = requestsConsumed,
+                RetriesConsumed = retriesConsumed
+            };
+        }
+
+        BusinessCapabilityResponseHelpers.EvaluateResponseContract(
+            structured,
+            request.ResponseContract,
+            out var contractSatisfied,
+            out var createdId,
+            out var contractFailure);
+
+        if (!contractSatisfied)
+        {
+            return new CapabilityExecutionResult
+            {
+                Success = false,
+                ErrorCode = BusinessSkillErrorCodes.ValidationFailed,
+                ErrorMessage = contractFailure,
+                PayloadJson = structured,
+                RawText = rawText,
+                RequestsConsumed = requestsConsumed,
+                RetriesConsumed = retriesConsumed
+            };
+        }
+
+        return new CapabilityExecutionResult
+        {
+            Success = true,
+            PayloadJson = structured,
+            RawText = rawText,
+            CreatedId = createdId,
+            RequestsConsumed = requestsConsumed,
+            RetriesConsumed = retriesConsumed,
+            PagesFetched = 1
+        };
+    }
+
     internal static async Task<McpDiscoveryResult> DiscoverWithClientAsync(
         string pluginId,
         string snapshotId,
@@ -422,6 +436,12 @@ public sealed class McpBusinessPluginAdapter
         }
 
         await using var clientScope = client;
+        return await ListCapabilitiesAsync(client, pluginId, snapshotId, correlationId, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<McpDiscoveryResult> ListCapabilitiesAsync(
+        McpClient client, string pluginId, string snapshotId, string correlationId, CancellationToken ct)
+    {
         var negotiatedVersion = client.NegotiatedProtocolVersion;
 
         if (!string.Equals(negotiatedVersion, BusinessSkillDefaults.LockedMcpProtocolVersion, StringComparison.Ordinal))
@@ -543,22 +563,22 @@ public sealed class McpBusinessPluginAdapter
         var transport = transportOwner.Acquire(() =>
             new HttpClientTransport(transportOptions, httpClient, loggerFactory, ownsHttpClient: false));
         // 显式关闭客户端 sampling/roots/elicitation 能力声明，禁止服务端反向回调模型或文件系统
-        var clientOptions = new McpClientOptions
-        {
-            ProtocolVersion = BusinessSkillDefaults.LockedMcpProtocolVersion,
-            Capabilities = new ClientCapabilities(),
-            ClientInfo = new Implementation
-            {
-                Name = "CodexFlow.BusinessSkills",
-                Version = "0.1.3"
-            },
-            InitializationTimeout = TimeSpan.FromSeconds(BusinessSkillDefaults.ConnectTimeoutSeconds)
-        };
-
-        var client = await McpClient.CreateAsync(transport, clientOptions, loggerFactory, ct).ConfigureAwait(false);
+        var client = await McpClient.CreateAsync(transport, ClientOptions(BusinessSkillDefaults.ConnectTimeoutSeconds), loggerFactory, ct).ConfigureAwait(false);
         transportOwner.RelinquishOwnership();
         return client;
     }
+
+    private static McpClientOptions ClientOptions(int timeoutSeconds) => new()
+    {
+        ProtocolVersion = BusinessSkillDefaults.LockedMcpProtocolVersion,
+        Capabilities = new ClientCapabilities(),
+        ClientInfo = new Implementation
+        {
+            Name = "CodexFlow.BusinessSkills",
+            Version = "0.1.3"
+        },
+        InitializationTimeout = TimeSpan.FromSeconds(timeoutSeconds)
+    };
 
     private static CapabilityDetailDto ConvertToolToCapability(string pluginId, string snapshotId, Tool tool)
     {

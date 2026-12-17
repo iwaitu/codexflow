@@ -110,8 +110,18 @@ public sealed class EfBusinessPluginStore(IJobDbContext db) : IBusinessPluginSto
             return new PluginConnectionSaveResult(false);
         }
 
-        await db.BusinessPlugins.Where(p => p.Id == plugin.Id)
-            .ExecuteUpdateAsync(set => set.SetProperty(p => p.UpdatedAtUtc, plugin.UpdatedAtUtc), ct);
+        var target = db.BusinessPlugins.Where(p => p.Id == plugin.Id);
+        if (connection.IsLocalStdio())
+        {
+            await target.ExecuteUpdateAsync(set => set
+                .SetProperty(p => p.ActiveSnapshotId, (string?)null)
+                .SetProperty(p => p.LastDiscoveredAtUtc, (DateTime?)null)
+                .SetProperty(p => p.UpdatedAtUtc, plugin.UpdatedAtUtc), ct);
+        }
+        else
+        {
+            await target.ExecuteUpdateAsync(set => set.SetProperty(p => p.UpdatedAtUtc, plugin.UpdatedAtUtc), ct);
+        }
 
         if (newCredential is not null)
         {

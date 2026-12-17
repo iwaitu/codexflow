@@ -99,6 +99,12 @@ public sealed class BusinessSkillRunService : IBusinessSkillRunService
             return BusinessServiceResult<SkillRunDto>.Fail(422, BusinessSkillErrorCodes.ConnectionUnavailable, "Plugin must remain enabled with valid connection and snapshot.");
         }
 
+        if (conn.IsLocalStdio() && snap.ConnectionRevision != conn.Revision)
+        {
+            return BusinessServiceResult<SkillRunDto>.Fail(409, BusinessSkillErrorCodes.CatalogChanged,
+                "本地 MCP 启动配置已更改，请重新发现并绑定最新工具目录。");
+        }
+
         var capMap = await LoadCapabilityMapAsync(snap.Id, ct).ConfigureAwait(false);
         var validation = SkillDefinitionV1ValidatorAndCanonicalizer.ValidateAgainstCatalog(
             candidate,
@@ -204,6 +210,12 @@ public sealed class BusinessSkillRunService : IBusinessSkillRunService
         if (snap is null)
         {
             return BusinessServiceResult<SkillRunDto>.Fail(404, BusinessSkillErrorCodes.CatalogIncomplete, "Bound catalog snapshot not found.");
+        }
+
+        if (conn.IsLocalStdio() && snap.ConnectionRevision != conn.Revision)
+        {
+            return BusinessServiceResult<SkillRunDto>.Fail(409, BusinessSkillErrorCodes.CatalogChanged,
+                "本地 MCP 启动配置已更改，请重新发现并绑定最新工具目录。");
         }
 
         // 第 10 节：运行前检查目录 15 分钟新鲜度；超期对已授权同目标执行 1 次刷新核对，发现破坏性变更或刷新失败即阻断启动
@@ -457,7 +469,8 @@ public sealed class BusinessSkillRunService : IBusinessSkillRunService
                 ConnectionRevision = spec.Connection.Revision,
                 CredentialRevision = spec.Connection.CredentialRevision,
                 CatalogSnapshotHash = spec.Snapshot.SchemaHash,
-                EndpointPolicy = DeserializePolicy(spec.Connection.EndpointPolicyJson, spec.Connection.SourceUrl),
+                ProtectedStdio = spec.Connection.IsLocalStdio() ? StoredStdioPolicy.Read(spec.Connection).ProtectedLaunch : null,
+                EndpointPolicy = spec.Connection.IsLocalStdio() ? new() : DeserializePolicy(spec.Connection.EndpointPolicyJson, spec.Connection.SourceUrl),
                 ExecutionAuthKind = spec.AuthKind,
                 ExecutionSecretJson = spec.SecretJson,
                 SnapshotCapabilities = spec.Capabilities,

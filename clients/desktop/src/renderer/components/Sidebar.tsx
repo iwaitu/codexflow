@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import {
   Archive,
   Blocks,
-  Bot,
   ChevronDown,
   ChevronRight,
   FolderOpen,
@@ -37,7 +36,6 @@ interface SidebarProps {
   onSelectSession: (sessionId: string) => void;
   onSelectConversation: (conversationId: string, sessionId?: string) => void;
   onCreateConversation?: (sessionId?: string) => Promise<void>;
-  onOpenDailyAssistant?: () => Promise<void>;
   onOpenFolder: () => Promise<void>;
   onOpenDailyFolder: () => Promise<void>;
   onCloneRepository?: (url: string, path: string) => Promise<void>;
@@ -66,7 +64,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onSelectSession,
   onSelectConversation,
   onCreateConversation,
-  onOpenDailyAssistant,
   onOpenFolder,
   onOpenDailyFolder,
   onCloneRepository,
@@ -243,17 +240,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
       )}
 
       <div hidden={collapsed} className="space-y-2 border-b border-slate-800 p-3">
-        {onOpenDailyAssistant && (
-          <button
-            type="button"
-            data-testid="daily-assistant-shortcut"
-            onClick={() => void onOpenDailyAssistant()}
-            className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-medium text-emerald-200 hover:bg-emerald-500/20"
-          >
-            <Bot className="h-3.5 w-3.5 text-emerald-400" />
-            <span>日常助手</span>
-          </button>
-        )}
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"

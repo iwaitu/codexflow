@@ -20,6 +20,8 @@ import type {
   DiscoverPluginResultDto,
 } from '@shared/ipc';
 import { apiClient, type ApiAuthContext } from '../../lib/apiClient';
+import { StdioFields } from './StdioFields';
+import { readStdioForm } from './mcpStdio';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 import {
   buildSecretPayloadJson,
@@ -59,7 +61,8 @@ export const PluginCatalogPanel: React.FC<PluginCatalogPanelProps> = ({
 
   // 新建插件表单状态
   const [newName, setNewName] = useState('');
-  const [newSourceType, setNewSourceType] = useState<BusinessPluginSourceType>('OpenApi');
+  const [newSourceType, setNewSourceType] = useState<BusinessPluginSourceType | 'Stdio'>('OpenApi');
+  const creatingStdio = newSourceType === 'Stdio';
   const [newSourceUrl, setNewSourceUrl] = useState('');
   const [newEnvironment, setNewEnvironment] = useState('Sandbox');
   const [newAllowedOrigin, setNewAllowedOrigin] = useState('');
@@ -111,6 +114,7 @@ export const PluginCatalogPanel: React.FC<PluginCatalogPanelProps> = ({
   }, [plugins, selectedPluginId]);
 
   const selectedPlugin = plugins.find((p) => p.id === selectedPluginId) ?? null;
+  const stdioCommand = selectedPlugin?.connection?.stdioCommand;
 
   useEffect(() => {
     wipeSecretInputs();
@@ -139,11 +143,13 @@ export const PluginCatalogPanel: React.FC<PluginCatalogPanelProps> = ({
   }, [selectedPluginId, selectedPlugin?.connection?.revision, selectedPlugin?.connection]);
 
   const loadCapabilities = useCallback(async () => {
-    if (!auth || !selectedPluginId) {
+    const seq = ++capReqSeqRef.current;
+    if (!auth || !selectedPluginId || !selectedPlugin?.activeSnapshotId) {
       setCatalogPage(null);
+      setSelectedCapId(null);
+      setCapDetail(null);
       return;
     }
-    const seq = ++capReqSeqRef.current;
     try {
       const result = await apiClient.queryPluginCapabilities(auth, selectedPluginId, {
         snapshotId: selectedPlugin?.activeSnapshotId ?? undefined,
@@ -193,7 +199,7 @@ export const PluginCatalogPanel: React.FC<PluginCatalogPanelProps> = ({
     };
   }, [auth, selectedPluginId, selectedCapId, selectedPlugin?.activeSnapshotId]);
 
-  const handleCreatePlugin = async (e: React.FormEvent) => {
+  const handleCreatePlugin = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!window.codexflow) return;
     setBusyAction('create');
@@ -210,12 +216,13 @@ export const PluginCatalogPanel: React.FC<PluginCatalogPanelProps> = ({
       }
       const res = await window.codexflow.createBusinessPlugin({
         name: newName.trim(),
-        sourceType: newSourceType,
-        sourceUrl: newSourceUrl.trim(),
+        sourceType: creatingStdio ? 'Mcp' : newSourceType,
+        sourceUrl: creatingStdio ? null : newSourceUrl.trim(),
+        ...(creatingStdio && { stdio: readStdioForm(e.currentTarget) }),
         environment: newEnvironment,
-        endpointPolicy: {
+        endpointPolicy: creatingStdio ? null : {
           allowedOrigin: inferredOrigin,
-          allowedPathPrefix: newAllowedPrefix.trim() || undefined,
+          allowedPathPrefix: newAllowedPrefix.trim() || '/',
           allowPlainHttpForIntranet: newAllowPlainHttp,
           allowExternalOpenApiRefs: false,
           allowedExternalRefOrigins: [],
@@ -230,7 +237,7 @@ export const PluginCatalogPanel: React.FC<PluginCatalogPanelProps> = ({
       setNewAllowedOrigin('');
       setNewAllowedPrefix('');
       setShowCreateForm(false);
-      setNotice('插件已创建，请先完善凭证或点击“刷新发现”。');
+      setNotice(creatingStdio ? '已保存启动配置。点击「刷新发现目录」启动本机服务并获取工具。' : '插件已创建，请先完善凭证或点击“刷新发现”。');
       await onRefreshPlugins();
       if (res.data?.id) {
         setSelectedPluginId(res.data.id);
@@ -242,7 +249,7 @@ export const PluginCatalogPanel: React.FC<PluginCatalogPanelProps> = ({
     }
   };
 
-  const handleUpdateConnection = async (e: React.FormEvent) => {
+  const handleUpdateConnection = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (!selectedPlugin?.id || !window.codexflow) return;
     setBusyAction('update-conn');
@@ -252,11 +259,12 @@ export const PluginCatalogPanel: React.FC<PluginCatalogPanelProps> = ({
       const res = await window.codexflow.updateBusinessPluginConnection({
         pluginId: selectedPlugin.id,
         expectedRevision: selectedPlugin.connection?.revision ?? 1,
-        sourceUrl: editSourceUrl.trim(),
+        sourceUrl: stdioCommand ? null : editSourceUrl.trim(),
+        ...(stdioCommand && { stdio: readStdioForm(e.currentTarget) }),
         environment: editEnvironment,
-        endpointPolicy: {
+        endpointPolicy: stdioCommand ? null : {
           allowedOrigin: editAllowedOrigin.trim(),
-          allowedPathPrefix: editAllowedPrefix.trim() || undefined,
+          allowedPathPrefix: editAllowedPrefix.trim() || '/',
           allowPlainHttpForIntranet: editAllowPlainHttp,
           allowExternalOpenApiRefs: selectedPlugin.connection?.endpointPolicy?.allowExternalOpenApiRefs ?? false,
           allowedExternalRefOrigins: selectedPlugin.connection?.endpointPolicy?.allowedExternalRefOrigins ?? [],
@@ -267,7 +275,7 @@ export const PluginCatalogPanel: React.FC<PluginCatalogPanelProps> = ({
         setError(extractControlPlaneError(res, '更新连接配置失败'));
         return;
       }
-      setNotice('连接配置已更新。');
+      setNotice(stdioCommand ? '启动配置已替换，请刷新发现目录并重新绑定工具。' : '连接配置已更新。');
       await onRefreshPlugins();
     } catch (err) {
       setError(formatBusinessSkillError(err, '更新连接配置失败'));
@@ -352,7 +360,6 @@ export const PluginCatalogPanel: React.FC<PluginCatalogPanelProps> = ({
       setLastDiscoverResult(res.data ?? null);
       setNotice('能力目录发现已完成。');
       await onRefreshPlugins();
-      await loadCapabilities();
     } catch (err) {
       setError(formatBusinessSkillError(err, '能力发现失败'));
     } finally {
@@ -545,7 +552,7 @@ export const PluginCatalogPanel: React.FC<PluginCatalogPanelProps> = ({
                 required
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
-                placeholder="例如：内网订单系统"
+                placeholder={creatingStdio ? '例如：本地报表工具' : '例如：内网订单系统'}
                 className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-slate-100"
               />
             </label>
@@ -554,11 +561,12 @@ export const PluginCatalogPanel: React.FC<PluginCatalogPanelProps> = ({
                 <span className="text-slate-300">协议类型</span>
                 <select
                   value={newSourceType}
-                  onChange={(e) => setNewSourceType(e.target.value as BusinessPluginSourceType)}
+                  onChange={(e) => setNewSourceType(e.target.value as typeof newSourceType)}
                   className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
                 >
                   <option value="OpenApi">OpenAPI 3.x</option>
                   <option value="Mcp">MCP (Streamable HTTP)</option>
+                  <option value="Stdio">MCP（本机 stdio）</option>
                 </select>
               </label>
               <label className="space-y-1 text-xs">
@@ -574,45 +582,51 @@ export const PluginCatalogPanel: React.FC<PluginCatalogPanelProps> = ({
                 </select>
               </label>
             </div>
-            <label className="space-y-1 text-xs md:col-span-2">
-              <span className="text-slate-300">源地址 (OpenAPI JSON/YAML URL 或 MCP Endpoint URL)</span>
-              <input
-                required
-                type="url"
-                value={newSourceUrl}
-                onChange={(e) => setNewSourceUrl(e.target.value)}
-                placeholder="https://api.internal.example.com/openapi.json"
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-slate-100"
-              />
-            </label>
-            <label className="space-y-1 text-xs">
-              <span className="text-slate-300">允许源站 Origin（默认取自 URL）</span>
-              <input
-                value={newAllowedOrigin}
-                onChange={(e) => setNewAllowedOrigin(e.target.value)}
-                placeholder="https://api.internal.example.com"
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-slate-100"
-              />
-            </label>
-            <label className="space-y-1 text-xs">
-              <span className="text-slate-300">允许路径前缀（可选）</span>
-              <input
-                value={newAllowedPrefix}
-                onChange={(e) => setNewAllowedPrefix(e.target.value)}
-                placeholder="/api/v1"
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-slate-100"
-              />
-            </label>
+            {creatingStdio ? <StdioFields onName={setNewName} /> : (
+              <>
+                <label className="space-y-1 text-xs md:col-span-2">
+                  <span className="text-slate-300">源地址 (OpenAPI JSON/YAML URL 或 MCP Endpoint URL)</span>
+                  <input
+                    required
+                    type="url"
+                    value={newSourceUrl}
+                    onChange={(e) => setNewSourceUrl(e.target.value)}
+                    placeholder="https://api.internal.example.com/openapi.json"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-slate-100"
+                  />
+                </label>
+                <label className="space-y-1 text-xs">
+                  <span className="text-slate-300">允许源站 Origin（默认取自 URL）</span>
+                  <input
+                    value={newAllowedOrigin}
+                    onChange={(e) => setNewAllowedOrigin(e.target.value)}
+                    placeholder="https://api.internal.example.com"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-slate-100"
+                  />
+                </label>
+                <label className="space-y-1 text-xs">
+                  <span className="text-slate-300">允许路径前缀（可选）</span>
+                  <input
+                    value={newAllowedPrefix}
+                    onChange={(e) => setNewAllowedPrefix(e.target.value)}
+                    placeholder="/api/v1"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-1.5 text-slate-100"
+                  />
+                </label>
+              </>
+            )}
           </div>
-          <label className="flex items-center gap-2 text-xs text-amber-200">
-            <input
-              type="checkbox"
-              checked={newAllowPlainHttp}
-              onChange={(e) => setNewAllowPlainHttp(e.target.checked)}
-              className="rounded border-slate-600 bg-slate-950"
-            />
-            允许纯内网私网明文 HTTP（仅限内网环境显式放行，明文传输存在风险提示）
-          </label>
+          {!creatingStdio && (
+            <label className="flex items-center gap-2 text-xs text-amber-200">
+              <input
+                type="checkbox"
+                checked={newAllowPlainHttp}
+                onChange={(e) => setNewAllowPlainHttp(e.target.checked)}
+                className="rounded border-slate-600 bg-slate-950"
+              />
+              允许纯内网私网明文 HTTP（仅限内网环境显式放行，明文传输存在风险提示）
+            </label>
+          )}
           <div className="flex justify-end gap-2">
             <button
               type="button"
@@ -642,7 +656,7 @@ export const PluginCatalogPanel: React.FC<PluginCatalogPanelProps> = ({
           ) : (
             plugins.map((plugin) => {
               const active = plugin.id === selectedPluginId;
-              const insecure = plugin.connection?.isEncryptedTransport === false;
+              const insecure = !plugin.connection?.stdioCommand && plugin.connection?.isEncryptedTransport === false;
               return (
                 <button
                   key={plugin.id}
@@ -657,11 +671,11 @@ export const PluginCatalogPanel: React.FC<PluginCatalogPanelProps> = ({
                   <div className="flex items-center justify-between gap-2">
                     <span className="truncate text-sm font-medium text-slate-100">{plugin.name}</span>
                     <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-300">
-                      {plugin.sourceType} · {plugin.connection?.environment ?? '-'}
+                      {plugin.connection?.stdioCommand ? 'MCP · stdio' : plugin.sourceType} · {plugin.connection?.environment ?? '-'}
                     </span>
                   </div>
                   <div className="mt-1 truncate text-[11px] text-slate-400">
-                    {plugin.connection?.sourceUrl}
+                    {plugin.connection?.stdioCommand || plugin.connection?.sourceUrl}
                   </div>
                   <div className="mt-2 flex flex-wrap items-center gap-2 text-[11px]">
                     <span className="text-slate-300">能力 {plugin.capabilityCount ?? 0} 项</span>
@@ -689,7 +703,7 @@ export const PluginCatalogPanel: React.FC<PluginCatalogPanelProps> = ({
                   <div>
                     <div className="text-sm font-semibold text-slate-100">{selectedPlugin.name}</div>
                     <div className="text-xs text-slate-400">
-                      {selectedPlugin.sourceType} · 快照 {selectedPlugin.activeSnapshotId || '尚未发现'}
+                      {stdioCommand ? 'MCP · 本机 stdio' : selectedPlugin.sourceType} · 快照 {selectedPlugin.activeSnapshotId || '尚未发现'}
                     </div>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
@@ -702,7 +716,7 @@ export const PluginCatalogPanel: React.FC<PluginCatalogPanelProps> = ({
                       <RefreshCw className={`h-3.5 w-3.5 ${busyAction === 'discover' ? 'animate-spin' : ''}`} />
                       刷新发现目录
                     </button>
-                    {onStartWizardForPlugin && selectedPlugin.id && (
+                    {onStartWizardForPlugin && selectedPlugin.id && (!stdioCommand || selectedPlugin.activeSnapshotId) && (
                       <button
                         type="button"
                         onClick={() => onStartWizardForPlugin(selectedPlugin.id!)}
@@ -731,7 +745,7 @@ export const PluginCatalogPanel: React.FC<PluginCatalogPanelProps> = ({
                   </div>
                 </div>
 
-                {selectedPlugin.connection?.isEncryptedTransport === false && (
+                {!stdioCommand && selectedPlugin.connection?.isEncryptedTransport === false && (
                   <div className="flex items-start gap-2 rounded-lg border border-amber-500/40 bg-amber-950/30 p-2.5 text-xs text-amber-200">
                     <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
                     <span>当前配置使用明文 HTTP 传输（仅限内网调试），请避免携带高敏生产口令。</span>
@@ -754,211 +768,228 @@ export const PluginCatalogPanel: React.FC<PluginCatalogPanelProps> = ({
                   </div>
                 )}
 
-                {/* 连接编辑 */}
-                <form
-                  onSubmit={(e) => void handleUpdateConnection(e)}
-                  className="grid grid-cols-1 gap-2 border-t border-slate-800 pt-3 md:grid-cols-2"
-                >
-                  <label className="space-y-1 text-xs md:col-span-2">
-                    <span className="text-slate-400">源地址</span>
-                    <input
-                      value={editSourceUrl}
-                      onChange={(e) => setEditSourceUrl(e.target.value)}
-                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
-                    />
-                  </label>
-                  <label className="space-y-1 text-xs">
-                    <span className="text-slate-400">环境</span>
-                    <select
-                      value={editEnvironment}
-                      onChange={(e) => setEditEnvironment(e.target.value)}
-                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
+                {stdioCommand ? (
+                  <details key={selectedPlugin.id + '-' + selectedPlugin.connection?.revision}
+                    className="border-t border-slate-800 pt-3 text-xs text-slate-300">
+                    <summary className="cursor-pointer break-all">替换启动配置 · {stdioCommand}</summary>
+                    <form className="mt-3 space-y-3" onSubmit={(e) => void handleUpdateConnection(e)}>
+                      <p className="text-slate-400">出于保密考虑，已保存的参数、工作目录和环境变量不会回显。保存时将完整替换，请重新填写或导入。</p>
+                      <StdioFields initialCommand={stdioCommand} />
+                      <button type="submit" disabled={!controlPlaneAvailable || busyAction !== null}
+                        className="rounded-lg bg-indigo-600 px-3 py-1.5 text-white disabled:opacity-50">
+                        替换启动配置
+                      </button>
+                    </form>
+                  </details>
+                ) : (
+                  <>
+                    {/* 连接编辑 */}
+                    <form
+                      onSubmit={(e) => void handleUpdateConnection(e)}
+                      className="grid grid-cols-1 gap-2 border-t border-slate-800 pt-3 md:grid-cols-2"
                     >
-                      <option value="Sandbox">Sandbox</option>
-                      <option value="Staging">Staging</option>
-                      <option value="Production">Production</option>
-                    </select>
-                  </label>
-                  <label className="space-y-1 text-xs">
-                    <span className="text-slate-400">允许源站 Origin</span>
-                    <input
-                      value={editAllowedOrigin}
-                      onChange={(e) => setEditAllowedOrigin(e.target.value)}
-                      className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
-                    />
-                  </label>
-                  <div className="flex flex-wrap items-center justify-between gap-2 md:col-span-2">
-                    <label className="flex items-center gap-2 text-xs text-slate-300">
-                      <input
-                        type="checkbox"
-                        checked={editAllowPlainHttp}
-                        onChange={(e) => setEditAllowPlainHttp(e.target.checked)}
-                      />
-                      内网明文 HTTP 放行
-                    </label>
-                    <button
-                      type="submit"
-                      disabled={!controlPlaneAvailable || busyAction !== null}
-                      className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1 text-xs text-slate-100 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      保存连接策略
-                    </button>
-                  </div>
-                </form>
-
-                {/* 分离式文档与执行凭证管理 */}
-                <div className="space-y-3 border-t border-slate-800 pt-3">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
-                    <KeyRound className="h-3.5 w-3.5 text-indigo-400" />
-                    凭证槽位管理（本地 DPAPI 加密存储，明文提交后立即清除）
-                  </div>
-                  <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
-                    {(['document', 'execution'] as CredentialSlotKind[]).map((slot) => {
-                      const summary =
-                        slot === 'document'
-                          ? selectedPlugin.connection?.documentCredential
-                          : selectedPlugin.connection?.executionCredential;
-                      return (
-                        <div
-                          key={slot}
-                          className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs"
-                        >
-                          <div>
-                            <div className="font-medium text-slate-200">
-                              {slot === 'document' ? '文档拉取凭证 (document)' : '接口执行凭证 (execution)'}
-                            </div>
-                            <div className="text-[11px] text-slate-400">
-                              {summary ? `${summary.authKind} · ${summary.maskedHint}` : '未配置（默认无认证）'}
-                            </div>
-                          </div>
-                          {summary && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setConfirmDanger({
-                                  kind: 'delete-cred',
-                                  pluginId: selectedPlugin.id!,
-                                  slot,
-                                })
-                              }
-                              disabled={!controlPlaneAvailable || busyAction !== null}
-                              title="删除凭证"
-                              aria-label={`删除${slot === 'document' ? '文档拉取' : '接口执行'}凭证`}
-                              className="rounded p-1 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300 disabled:opacity-40"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  <form
-                    onSubmit={(e) => void handleSaveCredential(e)}
-                    className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/60 p-3 text-xs"
-                  >
-                    <div className="grid grid-cols-2 gap-2">
-                      <label className="space-y-1">
-                        <span className="text-slate-400">目标槽位</span>
-                        <select
-                          aria-label="凭证槽位"
-                          value={credentialSlot}
-                          onChange={(e) => setCredentialSlot(e.target.value as CredentialSlotKind)}
-                          className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-slate-100"
-                        >
-                          <option value="execution">execution（执行调用）</option>
-                          <option value="document">document（发现拉取）</option>
-                        </select>
-                      </label>
-                      <label className="space-y-1">
-                        <span className="text-slate-400">认证类型</span>
-                        <select
-                          aria-label="认证类型"
-                          value={credentialAuthKind}
-                          onChange={(e) => setCredentialAuthKind(e.target.value as BusinessAuthKind)}
-                          className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-slate-100"
-                        >
-                          <option value="Bearer">Bearer Token</option>
-                          <option value="ApiKey">API Key Header</option>
-                          <option value="BasicTlsOnly">Basic Auth (仅 TLS)</option>
-                          <option value="OAuth2AuthCodePkce">OAuth2 Token</option>
-                          <option value="None">无认证 (None)</option>
-                        </select>
-                      </label>
-                    </div>
-
-                    {(credentialAuthKind === 'Bearer' || credentialAuthKind === 'OAuth2AuthCodePkce') && (
-                      <label className="block space-y-1">
-                        <span className="text-slate-400">Access Token / Bearer 密钥</span>
+                      <label className="space-y-1 text-xs md:col-span-2">
+                        <span className="text-slate-400">源地址</span>
                         <input
-                          type="password"
-                          autoComplete="new-password"
-                          value={credToken}
-                          onChange={(e) => setCredToken(e.target.value)}
-                          placeholder="输入后仅通过控制面 IPC 落盘，提交后立即清空"
-                          className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100"
+                          value={editSourceUrl}
+                          onChange={(e) => setEditSourceUrl(e.target.value)}
+                          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
                         />
                       </label>
-                    )}
-
-                    {credentialAuthKind === 'ApiKey' && (
-                      <div className="grid grid-cols-2 gap-2">
-                        <label className="space-y-1">
-                          <span className="text-slate-400">请求头名称</span>
+                      <label className="space-y-1 text-xs">
+                        <span className="text-slate-400">环境</span>
+                        <select
+                          value={editEnvironment}
+                          onChange={(e) => setEditEnvironment(e.target.value)}
+                          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
+                        >
+                          <option value="Sandbox">Sandbox</option>
+                          <option value="Staging">Staging</option>
+                          <option value="Production">Production</option>
+                        </select>
+                      </label>
+                      <label className="space-y-1 text-xs">
+                        <span className="text-slate-400">允许源站 Origin</span>
+                        <input
+                          value={editAllowedOrigin}
+                          onChange={(e) => setEditAllowedOrigin(e.target.value)}
+                          className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-slate-100"
+                        />
+                      </label>
+                      <div className="flex flex-wrap items-center justify-between gap-2 md:col-span-2">
+                        <label className="flex items-center gap-2 text-xs text-slate-300">
                           <input
-                            value={credHeaderName}
-                            onChange={(e) => setCredHeaderName(e.target.value)}
-                            className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100"
+                            type="checkbox"
+                            checked={editAllowPlainHttp}
+                            onChange={(e) => setEditAllowPlainHttp(e.target.checked)}
                           />
+                          内网明文 HTTP 放行
                         </label>
-                        <label className="space-y-1">
-                          <span className="text-slate-400">API Key 值</span>
-                          <input
-                            type="password"
-                            autoComplete="new-password"
-                            value={credApiKey}
-                            onChange={(e) => setCredApiKey(e.target.value)}
-                            className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100"
-                          />
-                        </label>
+                        <button
+                          type="submit"
+                          disabled={!controlPlaneAvailable || busyAction !== null}
+                          className="rounded-lg border border-slate-700 bg-slate-800 px-3 py-1 text-xs text-slate-100 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          保存连接策略
+                        </button>
                       </div>
-                    )}
+                    </form>
 
-                    {credentialAuthKind === 'BasicTlsOnly' && (
-                      <div className="grid grid-cols-2 gap-2">
-                        <label className="space-y-1">
-                          <span className="text-slate-400">用户名</span>
-                          <input
-                            value={credUsername}
-                            onChange={(e) => setCredUsername(e.target.value)}
-                            className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100"
-                          />
-                        </label>
-                        <label className="space-y-1">
-                          <span className="text-slate-400">口令密码</span>
-                          <input
-                            type="password"
-                            autoComplete="new-password"
-                            value={credPassword}
-                            onChange={(e) => setCredPassword(e.target.value)}
-                            className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100"
-                          />
-                        </label>
+                    {/* 分离式文档与执行凭证管理 */}
+                    <div className="space-y-3 border-t border-slate-800 pt-3">
+                      <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
+                        <KeyRound className="h-3.5 w-3.5 text-indigo-400" />
+                        凭证槽位管理（本地 DPAPI 加密存储，明文提交后立即清除）
                       </div>
-                    )}
+                      <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                        {(['document', 'execution'] as CredentialSlotKind[]).map((slot) => {
+                          const summary =
+                            slot === 'document'
+                              ? selectedPlugin.connection?.documentCredential
+                              : selectedPlugin.connection?.executionCredential;
+                          return (
+                            <div
+                              key={slot}
+                              className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/70 px-3 py-2 text-xs"
+                            >
+                              <div>
+                                <div className="font-medium text-slate-200">
+                                  {slot === 'document' ? '文档拉取凭证 (document)' : '接口执行凭证 (execution)'}
+                                </div>
+                                <div className="text-[11px] text-slate-400">
+                                  {summary ? `${summary.authKind} · ${summary.maskedHint}` : '未配置（默认无认证）'}
+                                </div>
+                              </div>
+                              {summary && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setConfirmDanger({
+                                      kind: 'delete-cred',
+                                      pluginId: selectedPlugin.id!,
+                                      slot,
+                                    })
+                                  }
+                                  disabled={!controlPlaneAvailable || busyAction !== null}
+                                  title="删除凭证"
+                                  aria-label={`删除${slot === 'document' ? '文档拉取' : '接口执行'}凭证`}
+                                  className="rounded p-1 text-slate-400 hover:bg-rose-500/20 hover:text-rose-300 disabled:opacity-40"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                </button>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
 
-                    <div className="flex justify-end">
-                      <button
-                        type="submit"
-                        disabled={!controlPlaneAvailable || busyAction !== null}
-                        className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-100 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+                      <form
+                        onSubmit={(e) => void handleSaveCredential(e)}
+                        className="space-y-2 rounded-lg border border-slate-800 bg-slate-950/60 p-3 text-xs"
                       >
-                        {busyAction === 'save-cred' ? '加密保存中...' : '保存凭证到控制面'}
-                      </button>
+                        <div className="grid grid-cols-2 gap-2">
+                          <label className="space-y-1">
+                            <span className="text-slate-400">目标槽位</span>
+                            <select
+                              aria-label="凭证槽位"
+                              value={credentialSlot}
+                              onChange={(e) => setCredentialSlot(e.target.value as CredentialSlotKind)}
+                              className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-slate-100"
+                            >
+                              <option value="execution">execution（执行调用）</option>
+                              <option value="document">document（发现拉取）</option>
+                            </select>
+                          </label>
+                          <label className="space-y-1">
+                            <span className="text-slate-400">认证类型</span>
+                            <select
+                              aria-label="认证类型"
+                              value={credentialAuthKind}
+                              onChange={(e) => setCredentialAuthKind(e.target.value as BusinessAuthKind)}
+                              className="w-full rounded border border-slate-700 bg-slate-900 px-2 py-1 text-slate-100"
+                            >
+                              <option value="Bearer">Bearer Token</option>
+                              <option value="ApiKey">API Key Header</option>
+                              <option value="BasicTlsOnly">Basic Auth (仅 TLS)</option>
+                              <option value="OAuth2AuthCodePkce">OAuth2 Token</option>
+                              <option value="None">无认证 (None)</option>
+                            </select>
+                          </label>
+                        </div>
+
+                        {(credentialAuthKind === 'Bearer' || credentialAuthKind === 'OAuth2AuthCodePkce') && (
+                          <label className="block space-y-1">
+                            <span className="text-slate-400">Access Token / Bearer 密钥</span>
+                            <input
+                              type="password"
+                              autoComplete="new-password"
+                              value={credToken}
+                              onChange={(e) => setCredToken(e.target.value)}
+                              placeholder="输入后仅通过控制面 IPC 落盘，提交后立即清空"
+                              className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100"
+                            />
+                          </label>
+                        )}
+
+                        {credentialAuthKind === 'ApiKey' && (
+                          <div className="grid grid-cols-2 gap-2">
+                            <label className="space-y-1">
+                              <span className="text-slate-400">请求头名称</span>
+                              <input
+                                value={credHeaderName}
+                                onChange={(e) => setCredHeaderName(e.target.value)}
+                                className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100"
+                              />
+                            </label>
+                            <label className="space-y-1">
+                              <span className="text-slate-400">API Key 值</span>
+                              <input
+                                type="password"
+                                autoComplete="new-password"
+                                value={credApiKey}
+                                onChange={(e) => setCredApiKey(e.target.value)}
+                                className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100"
+                              />
+                            </label>
+                          </div>
+                        )}
+
+                        {credentialAuthKind === 'BasicTlsOnly' && (
+                          <div className="grid grid-cols-2 gap-2">
+                            <label className="space-y-1">
+                              <span className="text-slate-400">用户名</span>
+                              <input
+                                value={credUsername}
+                                onChange={(e) => setCredUsername(e.target.value)}
+                                className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100"
+                              />
+                            </label>
+                            <label className="space-y-1">
+                              <span className="text-slate-400">口令密码</span>
+                              <input
+                                type="password"
+                                autoComplete="new-password"
+                                value={credPassword}
+                                onChange={(e) => setCredPassword(e.target.value)}
+                                className="w-full rounded border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-slate-100"
+                              />
+                            </label>
+                          </div>
+                        )}
+
+                        <div className="flex justify-end">
+                          <button
+                            type="submit"
+                            disabled={!controlPlaneAvailable || busyAction !== null}
+                            className="rounded-lg bg-slate-800 px-3 py-1.5 text-xs font-medium text-slate-100 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {busyAction === 'save-cred' ? '加密保存中...' : '保存凭证到控制面'}
+                          </button>
+                        </div>
+                      </form>
                     </div>
-                  </form>
-                </div>
+                  </>
+                )}
               </div>
 
               {/* 能力目录搜索与控制面风险确认 */}

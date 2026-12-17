@@ -13,6 +13,7 @@ namespace CodexFlow.Orchestration.BusinessSkills;
 [JsonSerializable(typeof(SkillDefinitionV1))]
 [JsonSerializable(typeof(BusinessSkillErrorDto))]
 [JsonSerializable(typeof(BusinessApprovalRequestDto))]
+[JsonSerializable(typeof(StoredStdioPolicy))]
 [JsonSerializable(typeof(EndpointPolicyDto))]
 [JsonSerializable(typeof(CapabilityInvocationSpecDto))]
 [JsonSerializable(typeof(string[]), TypeInfoPropertyName = "StringArray")]

@@ -351,7 +351,130 @@ public sealed class P1ControlPlaneAndSnapshotTests : IDisposable
         }
     }
 
-    private static async Task<P1TestHost> StartP1TestHostAsync(string root, string dbPath, bool featureEnabled)
+    [Fact]
+    public async Task Stdio_IsLocalAndControlOnly_ProtectsLaunchAndRunsThroughMcp()
+    {
+        var dbPath = Path.Combine(_root, "data", "state.db");
+        await using var host = await StartP1TestHostAsync(_root, dbPath, featureEnabled: true, enableLocalMcp: true);
+        using var control = host.CreateControlClient();
+        using var normal = host.CreateNormalClient();
+        var script = Path.Combine(_root, "test server.mjs");
+        var marker = Path.Combine(_root, "child.pid");
+        await File.WriteAllTextAsync(script, """
+            import { createInterface } from 'node:readline';
+            import { writeFileSync } from 'node:fs';
+            writeFileSync('child.pid', String(process.pid));
+            for await (const line of createInterface({ input: process.stdin })) {
+              const { method, params, id } = JSON.parse(line);
+              if (id == null) continue;
+              if (method === 'tools/call' && params.arguments.hang) {
+                setInterval(() => {}, 10000);
+                continue;
+              }
+              const result = method === 'initialize'
+                ? { protocolVersion: params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'fixture', version: '1' } }
+                : method === 'tools/list'
+                  ? { tools: [{ name: 'echo', description: 'echo', inputSchema: { type: 'object' } }] }
+                  : { content: [{ type: 'text', text: params.arguments.message }],
+                      structuredContent: { ok: process.env.FIXTURE === 'stdio-secret' && process.argv[2] === 'one argument' } };
+              console.log(JSON.stringify({ jsonrpc: '2.0', id, result }));
+            }
+            """);
+        var launch = new McpStdioLaunch("node", [script, "one argument"], new() { ["FIXTURE"] = "stdio-secret" }, _root, true);
+        var request = new CreateBusinessPluginRequest("demo", BusinessPluginSourceType.Mcp, null, "Sandbox", null, launch);
+        Assert.Equal(HttpStatusCode.Forbidden, (await normal.PostAsJsonAsync("/api/plugins", request)).StatusCode);
+        foreach (var invalid in new[]
+        {
+            request with { Stdio = launch with { Trusted = false } },
+            request with { SourceType = BusinessPluginSourceType.OpenApi },
+            request with { SourceUrl = "https://example.org" },
+            request with { Stdio = launch with { Cwd = "relative" } },
+            request with { Stdio = launch with { Env = new() { ["BAD=NAME"] = "value" } } }
+        })
+        {
+            Assert.Equal(HttpStatusCode.UnprocessableEntity, (await control.PostAsJsonAsync("/api/plugins", invalid)).StatusCode);
+        }
+
+        var response = await control.PostAsJsonAsync("/api/plugins", request);
+        Assert.Equal(HttpStatusCode.Created, response.StatusCode);
+        var plugin = (await response.Content.ReadFromJsonAsync<BusinessPluginDto>())!;
+        Assert.Equal("node", plugin.Connection!.StdioCommand);
+        Assert.False(File.Exists(marker));
+        var listing = await normal.GetStringAsync("/api/plugins");
+        Assert.DoesNotContain("stdio-secret", listing);
+        Assert.DoesNotContain("one argument", listing);
+        Assert.DoesNotContain(script, listing);
+        var discover = await control.PostAsJsonAsync($"/api/plugins/{plugin.Id}/discover", new DiscoverPluginRequest("stdio-1"));
+        Assert.True(discover.IsSuccessStatusCode, await discover.Content.ReadAsStringAsync());
+        AssertExited(marker);
+
+        await using var scope = host.App.Services.CreateAsyncScope();
+        var store = scope.ServiceProvider.GetRequiredService<IBusinessPluginStore>();
+        var connection = (await store.FindConnectionAsync(plugin.ConnectionId, default))!;
+        Assert.DoesNotContain("stdio-secret", connection.EndpointPolicyJson);
+        Assert.DoesNotContain("one argument", connection.EndpointPolicyJson);
+        using var policy = System.Text.Json.JsonDocument.Parse(connection.EndpointPolicyJson);
+        var encrypted = policy.RootElement.GetProperty("protectedLaunch").GetString()!;
+        var local = new LocalMcpHost(Path.Combine(_root, "creds"), default);
+        Assert.ThrowsAny<System.Security.Cryptography.CryptographicException>(() => local.Unprotect("other", encrypted));
+        var guard = new OutboundTargetPolicyGuard();
+        var adapter = new McpBusinessPluginAdapter(guard, local);
+        var executor = new BusinessCapabilityExecutor(new OpenApiBusinessPluginAdapter(guard), adapter);
+        var directory = await adapter.DiscoverStdioAsync(plugin.Id, "snapshot", encrypted);
+        var capability = Assert.Single(directory.Capabilities);
+        Assert.Equal("echo", capability.Invocation.McpToolName);
+        var call = new CapabilityExecutionRequest
+        {
+            PluginId = plugin.Id,
+            SourceUrl = connection.SourceUrl,
+            ProtectedStdio = encrypted,
+            Capability = capability,
+            EffectiveRisk = CapabilityRiskLevel.Read,
+            Arguments = new Dictionary<string, System.Text.Json.JsonElement>
+            {
+                ["message"] = System.Text.Json.JsonSerializer.SerializeToElement("hello")
+            }
+        };
+        var result = await executor.ExecuteAsync(call);
+        Assert.True(result.Success, result.ErrorMessage);
+        Assert.Equal("hello", result.RawText);
+        Assert.True(result.PayloadJson!.Value.GetProperty("ok").GetBoolean());
+        AssertExited(marker);
+
+        var timeout = await executor.ExecuteAsync(call with
+        {
+            EffectiveRisk = CapabilityRiskLevel.Write,
+            RequestTimeoutSeconds = 2,
+            Arguments = new Dictionary<string, System.Text.Json.JsonElement>
+            {
+                ["hang"] = System.Text.Json.JsonSerializer.SerializeToElement(true)
+            }
+        });
+        Assert.True(timeout.OutcomeUnknown);
+        Assert.Equal(0, timeout.RetriesConsumed);
+        AssertExited(marker);
+
+        var noLocal = new BusinessPluginControlService(store, new InMemoryBusinessCredentialStore(), guard);
+        Assert.False((await noLocal.CreatePluginAsync(request)).Success);
+        Assert.False((await new McpBusinessPluginAdapter(guard).InvokeSingleAsync(call)).Success);
+        var update = new UpdatePluginConnectionRequest(1, null, "Sandbox", null, launch with { Command = "missing-program-stdio-fixture" });
+        Assert.Equal(HttpStatusCode.OK, (await control.PutAsJsonAsync($"/api/plugins/{plugin.Id}/connection", update)).StatusCode);
+        Assert.Null((await store.FindPluginAsync(plugin.Id, default))!.ActiveSnapshotId);
+        var failed = await control.PostAsJsonAsync($"/api/plugins/{plugin.Id}/discover", new DiscoverPluginRequest("stdio-2"));
+        Assert.False(failed.IsSuccessStatusCode);
+        var failure = await failed.Content.ReadAsStringAsync();
+        Assert.DoesNotContain("stdio-secret", failure);
+        Assert.Contains("程序路径", (await failed.Content.ReadFromJsonAsync<BusinessSkillErrorDto>())!.Message);
+    }
+
+    private static void AssertExited(string marker)
+    {
+        var pid = int.Parse(File.ReadAllText(marker), System.Globalization.CultureInfo.InvariantCulture);
+        Assert.Throws<ArgumentException>(() => System.Diagnostics.Process.GetProcessById(pid));
+        File.Delete(marker);
+    }
+
+    private static async Task<P1TestHost> StartP1TestHostAsync(string root, string dbPath, bool featureEnabled, bool enableLocalMcp = false)
     {
         var credDir = Path.Combine(root, "creds");
         var workspacesRoot = Path.Combine(root, "workspaces");
@@ -382,6 +505,10 @@ public sealed class P1ControlPlaneAndSnapshotTests : IDisposable
         builder.Services.AddSingleton(creds);
         builder.Services.AddSingleton<IControlPlaneStateProvider>(creds);
         builder.Services.AddSingleton(guard);
+        if (enableLocalMcp)
+        {
+            builder.Services.AddSingleton<ILocalMcpHost>(new LocalMcpHost(credDir, default));
+        }
         builder.Services.AddSingleton<IBusinessCredentialStore>(credStore);
         builder.Services.AddSingleton<IOptionsMonitor<BusinessSkillsOptions>>(
             new CodexFlow.Core.Tests.Execution.ExecutionApprovalAndPermissionTests.MutableOptionsMonitor<BusinessSkillsOptions>(

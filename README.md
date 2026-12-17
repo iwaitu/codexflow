@@ -241,7 +241,15 @@ The **Plugins & Skill** area provides three views: **My plugins**, **My Skills**
 
 The implementation separates document and execution credential slots and exposes human-controlled risk classification and write-operation approvals. Connections, credentials, model access, and a usable capability catalog are prerequisites for a real workflow; an empty catalog, as shown above, is a fresh starting state.
 
-Business plugin credential persistence currently uses Windows DPAPI. Linux and macOS reject credential persistence until a native secure store is implemented; enabling the feature does not remove that platform limitation.
+HTTP credential slots use Windows DPAPI. Linux and macOS currently reject writes to these slots.
+
+### Local MCP servers over stdio
+
+With the Local backend, open **Plugins & Skill → My plugins → Add plugin** and select **MCP (local stdio)**. Enter a program name or absolute path, a JSON array of arguments, an optional absolute working directory (defaults to your home directory), and a JSON object of string environment variables. You can also paste JSON or choose a file containing a single server, `mcpServers` or `servers`. Select one server per import. See the [configuration example](README.zh-CN.md#连接本机-mcp-服务stdio).
+
+Review the command and arguments before granting trust. Refreshing the catalog and calling a tool each launch a fresh process with your user permissions. Runners such as `npx` and `uvx` may download packages. Each process closes after the operation, so in-memory state does not persist between calls. Servers must support MCP `2025-11-25`. Reserve stdout for protocol messages and write logs to stderr.
+
+The plugin list shows the executable. Launch arguments, working directory and environment values are encrypted with a local key stored under the user-restricted `credentials/mcp-keys` directory. To change the configuration, re-enter or import all settings, refresh the catalog and bind the new tools.
 
 ## Configuration and data
 

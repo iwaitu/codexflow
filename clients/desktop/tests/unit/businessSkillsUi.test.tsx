@@ -12,6 +12,7 @@ import type {
 import { ApiError, apiClient } from '../../src/renderer/lib/apiClient';
 import { isBusinessSkillsDisabledError } from '../../src/renderer/components/business-skills/businessSkillHelpers';
 import { BusinessSkillsHub } from '../../src/renderer/components/business-skills/BusinessSkillsHub';
+import { parseStdioServers } from '../../src/renderer/components/business-skills/mcpStdio';
 import { PluginCatalogPanel } from '../../src/renderer/components/business-skills/PluginCatalogPanel';
 import { SkillBuilderWizard } from '../../src/renderer/components/business-skills/SkillBuilderWizard';
 import { SkillRunCard } from '../../src/renderer/components/business-skills/SkillRunCard';
@@ -153,6 +154,51 @@ const SAMPLE_PLUGIN: BusinessPluginDto = {
 describe('Built-in Enterprise Plugin & Skill Builder UI', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  it('imports one local server without granting trust or launching on import', async () => {
+    const bridge = installMockBridge();
+    render(<PluginCatalogPanel auth={null} plugins={[]} controlPlaneAvailable onRefreshPlugins={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: '接入新插件' }));
+    fireEvent.change(screen.getByLabelText('协议类型'), { target: { value: 'Stdio' } });
+    fireEvent.click(screen.getByText('导入 MCP JSON 文件或粘贴配置'));
+    fireEvent.change(screen.getByLabelText('MCP JSON 配置'), { target: { value: JSON.stringify({
+      mcpServers: {
+        remote: { url: 'https://example.org/mcp' },
+        skip: { disabled: true, command: 'skip' },
+        first: { command: 'npx' },
+        second: { command: 'uvx', args: ['one item'], env: { KEY: 'demo' }, cwd: '/tmp', trusted: true },
+      },
+    }) } });
+    fireEvent.click(screen.getByRole('button', { name: '解析配置' }));
+    expect(screen.queryByRole('button', { name: 'skip' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'second' }));
+    expect(screen.getByLabelText('插件名称')).toHaveValue('second');
+    expect(screen.getByLabelText('启动命令')).toHaveValue('uvx');
+    expect(screen.getByLabelText('MCP JSON 配置')).toHaveValue('');
+    const trust = screen.getByLabelText(/我信任此命令/);
+    expect(trust).not.toBeChecked();
+    fireEvent.click(trust);
+    fireEvent.change(screen.getByLabelText('启动命令'), { target: { value: 'node' } });
+    expect(trust).not.toBeChecked();
+    expect(bridge.createBusinessPlugin).not.toHaveBeenCalled();
+    fireEvent.click(trust);
+    fireEvent.click(screen.getByRole('button', { name: '确认创建' }));
+    await waitFor(() => expect(bridge.createBusinessPlugin).toHaveBeenCalledWith({
+      name: 'second', sourceType: 'Mcp', sourceUrl: null, environment: 'Sandbox', endpointPolicy: null,
+      stdio: { command: 'node', args: ['one item'], env: { KEY: 'demo' }, cwd: '/tmp', trusted: true },
+    }));
+    expect(bridge.discoverBusinessPlugin).not.toHaveBeenCalled();
+    expect(screen.queryByLabelText('启动命令')).not.toBeInTheDocument();
+  });
+
+  it('accepts VS Code and single server JSON and rejects malformed or non-stdio configs', () => {
+    expect(parseStdioServers('{"servers":{"local":{"type":"stdio","command":"npx"}}}')[0]?.name).toBe('local');
+    expect(parseStdioServers('{"command":"python","workingDirectory":"/demo"}')[0]?.config.cwd).toBe('/demo');
+    for (const text of ['invalid', '{"url":"https://example.org"}', '{"command":"a","args":"bad"}',
+      '{"command":"a","env":{"token":123}}']) {
+      expect(() => parseStdioServers(text)).toThrow();
+    }
   });
 
   it('keeps built-in skills visible when enterprise skills are disabled', async () => {
