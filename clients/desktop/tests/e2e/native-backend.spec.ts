@@ -200,7 +200,8 @@ await import(${JSON.stringify(pathToFileURL(main).href)});
       await newTab.click();
       await expect.poll(async () => {
         const errors = await sidebar.getByRole('alert').allTextContents();
-        return errors.length > 0 ? errors : sidebar.getByRole('button', { name: /^关闭标签页/ }).count();
+        expect(errors, 'Opening the first managed browser tab').toEqual([]);
+        return sidebar.getByRole('button', { name: /^关闭标签页/ }).count();
       }, { timeout: 45_000 }).toBe(1);
       const separator = sidebar.getByRole('separator', { name: '调整右侧栏宽度' });
       await separator.press('End');
@@ -341,6 +342,15 @@ await import(${JSON.stringify(pathToFileURL(main).href)});
       desktopStopped = true;
       await expect.poll(() => isRunning(pid), { timeout: 35_000 }).toBe(false);
     });
+  } catch (error) {
+    const backendLog = join(profile, 'logs', 'backend.log');
+    if (existsSync(backendLog)) {
+      const log = readFileSync(backendLog, 'utf8');
+      await test.info().attach('native-backend.log', { body: log, contentType: 'text/plain' });
+      const failures = log.match(/^(?:fail: |warn: CodexFlow\.Core\.Browser\.Cdp\.BrowserSessionManager)[^\r\n]*(?:\r?\n[ \t][^\r\n]*)*/gm);
+      if (failures?.length) console.error(failures.slice(-3).join('\n'));
+    }
+    throw error;
   } finally {
     if (!desktopStopped) await desktop?.close().catch(() => undefined);
     model.closeAllConnections();

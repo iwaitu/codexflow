@@ -73,6 +73,7 @@ internal sealed class CdpBrowserSessionState : IAsyncDisposable
     public string GenerationId { get; } = Guid.NewGuid().ToString("N")[..8];
     public BrowserOutboundProxy? OutboundProxy { get; }
     public SemaphoreSlim ExecutionLock { get; } = new(1, 1);
+    public SemaphoreSlim TargetRegistrationGate { get; } = new(1, 1);
     public BrowserPanelLease? PanelLease => Volatile.Read(ref _panelLease);
     public string? ActiveTargetId { get; private set; }
     public DateTimeOffset LastActivityUtc { get; private set; } = DateTimeOffset.UtcNow;
@@ -778,7 +779,6 @@ internal sealed class CdpBrowserSessionState : IAsyncDisposable
             await OutboundProxy.DisposeAsync().ConfigureAwait(false);
         }
         BrowserWorkspacePathGuard.TryDeleteDirectory(StagingDirectory);
-        // Note: Do NOT eagerly Dispose ExecutionLock here while an in-flight caller may still be releasing it in finally;
-        // GC reclaims the managed SemaphoreSlim safely without throwing ObjectDisposedException on in-flight Release().
+        // In-flight operations can still release the semaphores after the session closes.
     }
 }

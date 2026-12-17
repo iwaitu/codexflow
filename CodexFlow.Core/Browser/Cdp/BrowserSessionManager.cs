@@ -2360,11 +2360,20 @@ public sealed partial class BrowserSessionManager : IBrowserSessionManager
         var createParams = new JsonObject { ["url"] = "about:blank" };
         if (!session.UsesDefaultContext) createParams["browserContextId"] = session.BrowserContextId;
 
-        var createRes = await proc.Connection.SendJsonAsync("Target.createTarget", createParams.ToJsonString(), ct: ct).ConfigureAwait(false);
-        var targetId = createRes.GetProperty("targetId").GetString()
-            ?? throw new InvalidOperationException("Target.createTarget 未返回 targetId。");
+        string targetId;
+        await session.TargetRegistrationGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            var createRes = await proc.Connection.SendJsonAsync("Target.createTarget", createParams.ToJsonString(), ct: ct).ConfigureAwait(false);
+            targetId = createRes.GetProperty("targetId").GetString()
+                ?? throw new InvalidOperationException("Target.createTarget 未返回 targetId。");
+            _trackedTargets[targetId] = session.SessionId;
+        }
+        finally
+        {
+            session.TargetRegistrationGate.Release();
+        }
 
-        _trackedTargets[targetId] = session.SessionId;
         var cdpSessionId = string.Empty;
         try
         {
@@ -2637,9 +2646,7 @@ public sealed partial class BrowserSessionManager : IBrowserSessionManager
 
         var targetType = info.TryGetProperty("type", out var tProp) ? tProp.GetString() : null;
         var targetId = info.TryGetProperty("targetId", out var idProp) ? idProp.GetString() : null;
-        if (!string.Equals(targetType, "page", StringComparison.OrdinalIgnoreCase) ||
-            string.IsNullOrWhiteSpace(targetId) ||
-            !_trackedTargets.TryAdd(targetId, "__pending__"))
+        if (!string.Equals(targetType, "page", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(targetId))
         {
             return;
         }
@@ -2652,8 +2659,19 @@ public sealed partial class BrowserSessionManager : IBrowserSessionManager
 
         if (owner is null || owner.HasTab(targetId))
         {
-            _trackedTargets.TryRemove(targetId, out _);
             return;
+        }
+
+        // Chromium can announce the target before replying to our Target.createTarget command.
+        await owner.TargetRegistrationGate.WaitAsync().ConfigureAwait(false);
+        try
+        {
+            if (owner.IsClosed || !ReferenceEquals(proc, _sharedRuntime) || !_trackedTargets.TryAdd(targetId, owner.SessionId))
+                return;
+        }
+        finally
+        {
+            owner.TargetRegistrationGate.Release();
         }
 
         try
@@ -2679,7 +2697,6 @@ public sealed partial class BrowserSessionManager : IBrowserSessionManager
                 Title = title
             };
 
-            _trackedTargets[targetId] = owner.SessionId;
             _cdpSessionToAppSession[cdpSessionId] = owner.SessionId;
             owner.AddOrUpdateTab(tab, makeActive: false);
             await InitializeTabDomainsAsync(proc.Connection, cdpSessionId, owner.IsRemote, CancellationToken.None).ConfigureAwait(false);
