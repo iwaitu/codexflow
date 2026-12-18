@@ -294,8 +294,7 @@ describe('Daily/Development WorkMode, Slash /plan, and Script SHA-256 Approval',
     expect(allowButtons[1]).toBeDisabled();
   });
 
-  it('Sidebar renders 日常助手 shortcut and protects 日常助手 from rename/delete', () => {
-    const onDailyAssistant = vi.fn().mockResolvedValue(undefined);
+  it('Sidebar keeps the protected 日常助手 workspace without a duplicate shortcut', () => {
     render(
       <Sidebar
         sessions={[
@@ -322,7 +321,6 @@ describe('Daily/Development WorkMode, Slash /plan, and Script SHA-256 Approval',
         onSelectSession={vi.fn()}
         onSelectConversation={vi.fn()}
         onOpenDailyFolder={vi.fn().mockResolvedValue(undefined)}
-        onOpenDailyAssistant={onDailyAssistant}
         onOpenFolder={vi.fn().mockResolvedValue(undefined)}
         onRenameSession={vi.fn().mockResolvedValue(undefined)}
         onArchiveSession={vi.fn().mockResolvedValue(undefined)}
@@ -334,8 +332,10 @@ describe('Daily/Development WorkMode, Slash /plan, and Script SHA-256 Approval',
       />,
     );
 
-    fireEvent.click(screen.getByTestId('daily-assistant-shortcut'));
-    expect(onDailyAssistant).toHaveBeenCalledTimes(1);
+    expect(screen.getByText('日常助手')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '日常助手' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '日常模式' })).toBeEnabled();
+    expect(screen.getByRole('button', { name: '开发模式' })).toBeEnabled();
     expect(screen.queryByTitle('重命名')).not.toBeInTheDocument();
     expect(screen.queryByTitle('删除')).not.toBeInTheDocument();
   });

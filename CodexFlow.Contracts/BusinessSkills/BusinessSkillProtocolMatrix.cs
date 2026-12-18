@@ -122,9 +122,9 @@ public static class BusinessSkillDefaults
         UnsupportedOpenApiSpecFamilies = ["3.2"],
         SupportedOpenApiEncodings = ["json", "yaml"],
         LockedMcpProtocolVersion = LockedMcpProtocolVersion,
-        SupportedMcpTransports = ["StreamableHttp"],
+        SupportedMcpTransports = ["StreamableHttp", "Stdio"],
         UnsupportedMcpProtocolVersions = [DeferredMcpProtocolVersion],
-        UnsupportedMcpTransports = ["LegacyHttpSse", "Stdio"],
+        UnsupportedMcpTransports = ["LegacyHttpSse"],
         UnsupportedMcpClientCapabilities = ["sampling", "roots", "elicitation"],
         SupportedAuthKinds =
         [

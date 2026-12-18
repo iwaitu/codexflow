@@ -1410,7 +1410,6 @@ export const App: React.FC = () => {
           }}
           onSelectConversation={(cid, sid) => void handleSelectConversation(cid, sid)}
           onCreateConversation={handleCreateConversation}
-          onOpenDailyAssistant={handleOpenDailyAssistant}
           onOpenFolder={handleOpenFolder}
           onOpenDailyFolder={() => handleOpenFolder('Daily')}
           onCloneRepository={(repositoryUrl, path) => openWorkspace({ path, repositoryUrl })}
@@ -1609,7 +1608,7 @@ export const App: React.FC = () => {
                       !auth
                         ? '后端服务连接中或未就绪，请等待连接恢复...'
                         : !activeSessionId
-                          ? '请先在左侧选择工作区，或点击「日常助手」「打开本地目录」开始对话...'
+                          ? '请先在左侧选择工作区，或点击「打开日常助手」「打开本地目录」开始对话...'
                           : undefined
                     }
                     isTurnRunning={isTurnRunning}

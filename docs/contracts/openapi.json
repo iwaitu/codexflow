@@ -9933,13 +9933,33 @@
             "$ref": "#/components/schemas/BusinessPluginSourceType"
           },
           "sourceUrl": {
-            "type": "string"
+            "type": [
+              "null",
+              "string"
+            ]
           },
           "environment": {
             "type": "string"
           },
           "endpointPolicy": {
-            "$ref": "#/components/schemas/EndpointPolicyDto"
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/EndpointPolicyDto"
+              }
+            ]
+          },
+          "stdio": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/McpStdioLaunch"
+              }
+            ]
           }
         }
       },
@@ -10651,6 +10671,45 @@
         }
       },
       "JsonElement": { },
+      "McpStdioLaunch": {
+        "required": [
+          "command"
+        ],
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "string"
+          },
+          "args": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "env": {
+            "type": [
+              "null",
+              "object"
+            ],
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "cwd": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "trusted": {
+            "type": "boolean",
+            "default": false
+          }
+        }
+      },
       "ModelChoice": {
         "required": [
           "id",
@@ -11369,6 +11428,12 @@
         "properties": {
           "id": {
             "type": "string"
+          },
+          "stdioCommand": {
+            "type": [
+              "null",
+              "string"
+            ]
           },
           "sourceUrl": {
             "type": "string"
@@ -14045,13 +14110,33 @@
             "format": "int32"
           },
           "sourceUrl": {
-            "type": "string"
+            "type": [
+              "null",
+              "string"
+            ]
           },
           "environment": {
             "type": "string"
           },
           "endpointPolicy": {
-            "$ref": "#/components/schemas/EndpointPolicyDto"
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/EndpointPolicyDto"
+              }
+            ]
+          },
+          "stdio": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/McpStdioLaunch"
+              }
+            ]
           }
         }
       },

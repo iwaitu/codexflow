@@ -16,6 +16,8 @@ public sealed record CapabilityExecutionRequest
     public CapabilityDetailDto Capability { get; init; } = new();
     public CapabilityRiskLevel EffectiveRisk { get; init; } = CapabilityRiskLevel.Unknown;
     public EndpointPolicyDto EndpointPolicy { get; init; } = new();
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string? ProtectedStdio { get; init; }
     public string SourceUrl { get; init; } = string.Empty;
     public BusinessAuthKind AuthKind { get; init; } = BusinessAuthKind.None;
     public string? SecretPayloadJson { get; init; }

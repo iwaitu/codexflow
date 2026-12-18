@@ -122,6 +122,7 @@ public sealed record EndpointPolicyDto
 public sealed record PluginConnectionDto
 {
     public string Id { get; init; } = string.Empty;
+    public string? StdioCommand { get; init; }
     public string SourceUrl { get; init; } = string.Empty;
     public string Environment { get; init; } = "default";
     public EndpointPolicyDto EndpointPolicy { get; init; } = new();

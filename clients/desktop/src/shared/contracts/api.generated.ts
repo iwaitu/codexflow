@@ -5962,11 +5962,12 @@ export type components = {
             taskId?: null | string;
         };
         CreateBusinessPluginRequest: {
-            endpointPolicy: components["schemas"]["EndpointPolicyDto"];
+            endpointPolicy: null | components["schemas"]["EndpointPolicyDto"];
             environment: string;
             name: string;
             sourceType: components["schemas"]["BusinessPluginSourceType"];
-            sourceUrl: string;
+            sourceUrl: null | string;
+            stdio?: null | components["schemas"]["McpStdioLaunch"];
         };
         CreateConversationRequest: {
             name?: null | string;
@@ -6128,6 +6129,16 @@ export type components = {
             requestId: null | string;
         };
         JsonElement: unknown;
+        McpStdioLaunch: {
+            args?: null | string[];
+            command: string;
+            cwd?: null | string;
+            env?: null | {
+                [key: string]: string;
+            };
+            /** @default false */
+            trusted: boolean;
+        };
         ModelChoice: {
             /** Format: int32 */
             contextWindowTokens?: null | number | string;
@@ -6291,6 +6302,7 @@ export type components = {
             /** Format: int32 */
             revision?: number | string;
             sourceUrl?: string;
+            stdioCommand?: null | string;
         };
         PluginOperationAcceptedDto: {
             kind: string;
@@ -6921,11 +6933,12 @@ export type components = {
             reason?: null | string;
         };
         UpdatePluginConnectionRequest: {
-            endpointPolicy: components["schemas"]["EndpointPolicyDto"];
+            endpointPolicy: null | components["schemas"]["EndpointPolicyDto"];
             environment: string;
             /** Format: int32 */
             expectedRevision: number | string;
-            sourceUrl: string;
+            sourceUrl: null | string;
+            stdio?: null | components["schemas"]["McpStdioLaunch"];
         };
         UpdateSessionRequest: {
             isArchived?: null | boolean;

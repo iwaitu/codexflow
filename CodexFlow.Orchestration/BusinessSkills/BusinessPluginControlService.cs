@@ -60,6 +60,14 @@ public interface IBusinessPluginControlService
     Task<BusinessServiceResult<PluginOperationStatusDto>> GetOperationStatusAsync(string operationId, CancellationToken ct = default);
 }
 
+// Only the command is displayed. Arguments, cwd and env stay in the protected payload.
+internal sealed record StoredStdioPolicy(string Command, string ProtectedLaunch)
+{
+    internal static StoredStdioPolicy Read(PluginConnectionEntity connection)
+        => JsonSerializer.Deserialize(connection.EndpointPolicyJson, BusinessSkillJsonContext.Default.StoredStdioPolicy)
+            ?? throw new JsonException("Invalid local MCP policy.");
+}
+
 public sealed class BusinessPluginControlService : IBusinessPluginControlService
 {
     private static BusinessSkillJsonContext Json => BusinessSkillJsonContext.Default;
@@ -69,6 +77,7 @@ public sealed class BusinessPluginControlService : IBusinessPluginControlService
     private readonly OutboundTargetPolicyGuard _targetGuard;
     private readonly OpenApiBusinessPluginAdapter _openApiAdapter;
     private readonly McpBusinessPluginAdapter _mcpAdapter;
+    private readonly ILocalMcpHost? _localHost;
     private readonly IBusinessSkillApprovalCoordinator? _approvalCoordinator;
     private readonly ILogger<BusinessPluginControlService>? _logger;
 
@@ -79,7 +88,8 @@ public sealed class BusinessPluginControlService : IBusinessPluginControlService
         OpenApiBusinessPluginAdapter? openApiAdapter = null,
         McpBusinessPluginAdapter? mcpAdapter = null,
         IBusinessSkillApprovalCoordinator? approvalCoordinator = null,
-        ILogger<BusinessPluginControlService>? logger = null)
+        ILogger<BusinessPluginControlService>? logger = null,
+        ILocalMcpHost? localHost = null)
     {
         ArgumentNullException.ThrowIfNull(store);
         ArgumentNullException.ThrowIfNull(credentialStore);
@@ -88,7 +98,8 @@ public sealed class BusinessPluginControlService : IBusinessPluginControlService
         _credentialStore = credentialStore;
         _targetGuard = targetGuard;
         _openApiAdapter = openApiAdapter ?? new OpenApiBusinessPluginAdapter(targetGuard);
-        _mcpAdapter = mcpAdapter ?? new McpBusinessPluginAdapter(targetGuard);
+        _localHost = localHost;
+        _mcpAdapter = mcpAdapter ?? new McpBusinessPluginAdapter(targetGuard, localHost);
         _approvalCoordinator = approvalCoordinator;
         _logger = logger;
     }
@@ -118,18 +129,6 @@ public sealed class BusinessPluginControlService : IBusinessPluginControlService
             return BusinessServiceResult<BusinessPluginDto>.Fail(422, BusinessSkillErrorCodes.ValidationFailed, "Plugin name is required.");
         }
 
-        if (!Uri.TryCreate(request.SourceUrl?.Trim(), UriKind.Absolute, out var sourceUri))
-        {
-            return BusinessServiceResult<BusinessPluginDto>.Fail(422, BusinessSkillErrorCodes.ValidationFailed, "SourceUrl must be an absolute HTTP/HTTPS URL.");
-        }
-
-        var policy = NormalizePolicy(request.EndpointPolicy, sourceUri);
-        var eval = _targetGuard.ValidateUri(sourceUri, policy, BusinessAuthKind.None, OutboundRequestPurpose.Discovery);
-        if (!eval.Allowed)
-        {
-            return BusinessServiceResult<BusinessPluginDto>.Fail(422, eval.ErrorCode ?? BusinessSkillErrorCodes.ValidationFailed, eval.Message ?? "Target URL denied by endpoint policy.");
-        }
-
         var pluginId = $"plg-{Guid.NewGuid():N}"[..16];
         var connectionId = $"conn-{Guid.NewGuid():N}"[..16];
         var now = DateTime.UtcNow;
@@ -149,15 +148,18 @@ public sealed class BusinessPluginControlService : IBusinessPluginControlService
         {
             Id = connectionId,
             PluginId = pluginId,
-            SourceUrl = sourceUri.AbsoluteUri,
             Environment = string.IsNullOrWhiteSpace(request.Environment) ? "default" : request.Environment.Trim(),
-            EndpointPolicyJson = JsonSerializer.Serialize(policy, Json.EndpointPolicyDto),
             Revision = 1,
             CredentialRevision = "none",
-            IsEncryptedTransport = eval.IsEncryptedTransport,
             CreatedAtUtc = now,
             UpdatedAtUtc = now
         };
+
+        var error = ConfigureConnection(connection, request.SourceType, request.SourceUrl, request.EndpointPolicy, request.Stdio, BusinessAuthKind.None);
+        if (error is not null)
+        {
+            return error;
+        }
 
         await _store.CreatePluginAsync(plugin, connection, ct).ConfigureAwait(false);
 
@@ -170,9 +172,9 @@ public sealed class BusinessPluginControlService : IBusinessPluginControlService
         UpdatePluginConnectionRequest request,
         CancellationToken ct = default)
     {
-        if (request is null || !Uri.TryCreate(request.SourceUrl?.Trim(), UriKind.Absolute, out var sourceUri))
+        if (request is null)
         {
-            return BusinessServiceResult<BusinessPluginDto>.Fail(422, BusinessSkillErrorCodes.ValidationFailed, "Valid SourceUrl is required.");
+            return BusinessServiceResult<BusinessPluginDto>.Fail(422, BusinessSkillErrorCodes.ValidationFailed, "Request body is required.");
         }
 
         var plugin = await _store.FindPluginAsync(pluginId, ct).ConfigureAwait(false);
@@ -197,21 +199,29 @@ public sealed class BusinessPluginControlService : IBusinessPluginControlService
 
         var credMetas = await LoadConnectionCredMetasAsync(connection, ct).ConfigureAwait(false);
         var effectiveAuth = ResolveEffectiveAuthKind(connection, credMetas);
-        var policy = NormalizePolicy(request.EndpointPolicy, sourceUri);
-
-        var eval = _targetGuard.ValidateUri(sourceUri, policy, effectiveAuth, OutboundRequestPurpose.Discovery);
-        if (!eval.Allowed)
+        if (connection.IsLocalStdio() != (request.Stdio is not null))
         {
-            return BusinessServiceResult<BusinessPluginDto>.Fail(422, eval.ErrorCode ?? BusinessSkillErrorCodes.ValidationFailed, eval.Message ?? "Target URL denied by endpoint policy.");
+            return BusinessServiceResult<BusinessPluginDto>.Fail(422, BusinessSkillErrorCodes.ValidationFailed,
+                "更换传输方式需要新建插件。");
         }
 
-        connection.SourceUrl = sourceUri.AbsoluteUri;
+        var error = ConfigureConnection(connection, Enum.Parse<BusinessPluginSourceType>(plugin.SourceType),
+            request.SourceUrl, request.EndpointPolicy, request.Stdio, effectiveAuth);
+        if (error is not null)
+        {
+            return error;
+        }
+
         connection.Environment = string.IsNullOrWhiteSpace(request.Environment) ? "default" : request.Environment.Trim();
-        connection.EndpointPolicyJson = JsonSerializer.Serialize(policy, Json.EndpointPolicyDto);
-        connection.IsEncryptedTransport = eval.IsEncryptedTransport;
         connection.Revision += 1;
         connection.UpdatedAtUtc = DateTime.UtcNow;
         plugin.UpdatedAtUtc = connection.UpdatedAtUtc;
+
+        if (connection.IsLocalStdio())
+        {
+            plugin.ActiveSnapshotId = null;
+            plugin.LastDiscoveredAtUtc = null;
+        }
 
         var saved = await _store.TrySaveConnectionAsync(plugin, connection, request.ExpectedRevision, null, null, ct).ConfigureAwait(false);
         if (!saved.Updated)
@@ -265,6 +275,11 @@ public sealed class BusinessPluginControlService : IBusinessPluginControlService
         if (connection is null)
         {
             return BusinessServiceResult<CredentialRefSummaryDto>.Fail(404, BusinessSkillErrorCodes.ConnectionUnavailable, $"Connection for plugin '{pluginId}' not found.");
+        }
+
+        if (connection.IsLocalStdio())
+        {
+            return BusinessServiceResult<CredentialRefSummaryDto>.Fail(422, BusinessSkillErrorCodes.ValidationFailed, "本地 stdio 请使用环境变量配置凭证。");
         }
 
         if (request.AuthKind == BusinessAuthKind.BasicTlsOnly && !connection.IsEncryptedTransport)
@@ -466,14 +481,17 @@ public sealed class BusinessPluginControlService : IBusinessPluginControlService
             return BusinessServiceResult<DiscoverPluginResultDto>.Fail(404, BusinessSkillErrorCodes.ConnectionUnavailable, $"Connection for plugin '{pluginId}' not found.");
         }
 
-        var policy = DeserializePolicy(connection.EndpointPolicyJson, connection.SourceUrl);
+        var local = connection.IsLocalStdio();
+        var policy = local ? new EndpointPolicyDto() : DeserializePolicy(connection.EndpointPolicyJson, connection.SourceUrl);
         var sourceUri = new Uri(connection.SourceUrl, UriKind.Absolute);
-
         var (docAuthKind, secretJson) = await ResolveDocumentCredentialSecretAsync(connection, ct).ConfigureAwait(false);
-        var targetEval = await _targetGuard.ValidateAndResolveAsync(sourceUri, policy, docAuthKind, OutboundRequestPurpose.Discovery, ct).ConfigureAwait(false);
-        if (!targetEval.Allowed)
+        if (!local)
         {
-            return BusinessServiceResult<DiscoverPluginResultDto>.Fail(422, targetEval.ErrorCode ?? BusinessSkillErrorCodes.SelectionViolation, targetEval.Message ?? "Target URI denied by policy.");
+            var targetEval = await _targetGuard.ValidateAndResolveAsync(sourceUri, policy, docAuthKind, OutboundRequestPurpose.Discovery, ct).ConfigureAwait(false);
+            if (!targetEval.Allowed)
+            {
+                return BusinessServiceResult<DiscoverPluginResultDto>.Fail(422, targetEval.ErrorCode ?? BusinessSkillErrorCodes.SelectionViolation, targetEval.Message ?? "Target URI denied by policy.");
+            }
         }
 
         var operationId = $"op-{Guid.NewGuid():N}"[..16];
@@ -529,15 +547,9 @@ public sealed class BusinessPluginControlService : IBusinessPluginControlService
             }
             else
             {
-                var mcpRes = await _mcpAdapter.DiscoverAsync(
-                    plugin.Id,
-                    snapshotId,
-                    sourceUri,
-                    policy,
-                    docAuthKind,
-                    secretJson,
-                    loggerFactory: null,
-                    ct).ConfigureAwait(false);
+                var mcpRes = local
+                    ? await _mcpAdapter.DiscoverStdioAsync(plugin.Id, snapshotId, StoredStdioPolicy.Read(connection).ProtectedLaunch, ct).ConfigureAwait(false)
+                    : await _mcpAdapter.DiscoverAsync(plugin.Id, snapshotId, sourceUri, policy, docAuthKind, secretJson, ct: ct).ConfigureAwait(false);
                 if (!mcpRes.Success || mcpRes.Snapshot is null)
                 {
                     discoveryError = mcpRes.Error is not null
@@ -981,6 +993,75 @@ public sealed class BusinessPluginControlService : IBusinessPluginControlService
         return BusinessAuthKind.None;
     }
 
+    private BusinessServiceResult<BusinessPluginDto>? ConfigureConnection(
+        PluginConnectionEntity connection, BusinessPluginSourceType sourceType, string? sourceUrl,
+        EndpointPolicyDto? endpointPolicy, McpStdioLaunch? launch, BusinessAuthKind auth)
+    {
+        static BusinessServiceResult<BusinessPluginDto> Invalid(string message)
+            => BusinessServiceResult<BusinessPluginDto>.Fail(422, BusinessSkillErrorCodes.ValidationFailed, message);
+
+        if (launch is null)
+        {
+            if (!Uri.TryCreate(sourceUrl?.Trim(), UriKind.Absolute, out var uri))
+            {
+                return Invalid("SourceUrl must be an absolute HTTP/HTTPS URL.");
+            }
+
+            var policy = NormalizePolicy(endpointPolicy, uri);
+            var eval = _targetGuard.ValidateUri(uri, policy, auth, OutboundRequestPurpose.Discovery);
+            if (!eval.Allowed)
+            {
+                return BusinessServiceResult<BusinessPluginDto>.Fail(422, eval.ErrorCode ?? BusinessSkillErrorCodes.ValidationFailed,
+                    eval.Message ?? "Target URL denied by endpoint policy.");
+            }
+
+            connection.SourceUrl = uri.AbsoluteUri;
+            connection.EndpointPolicyJson = JsonSerializer.Serialize(policy, Json.EndpointPolicyDto);
+            connection.IsEncryptedTransport = eval.IsEncryptedTransport;
+            return null;
+        }
+
+        if (_localHost is null || sourceType != BusinessPluginSourceType.Mcp || !string.IsNullOrWhiteSpace(sourceUrl))
+        {
+            return Invalid("stdio 仅支持 Local 后端的 MCP 插件，不能同时指定 URL。");
+        }
+
+        if (!launch.Trusted)
+        {
+            return Invalid("请先核对并信任本机 MCP 启动配置。");
+        }
+
+        if (string.IsNullOrWhiteSpace(launch.Command) || launch.Command.Length > 4096 ||
+            launch.Command.Any(char.IsControl) || launch.Args is { Length: > 256 } ||
+            launch.Args?.Any(a => a is null || a.Length > 32768 || a.Contains('\0')) == true ||
+            launch.Env is { Count: > 128 } || launch.Env?.Any(pair =>
+                string.IsNullOrWhiteSpace(pair.Key) || pair.Key.Length > 256 || pair.Key.Contains('=') ||
+                pair.Key.Any(char.IsControl) || pair.Value is null || pair.Value.Length > 32768 || pair.Value.Contains('\0')) == true)
+        {
+            return Invalid("请检查启动命令、参数及环境变量的格式与长度。");
+        }
+
+        if (launch.Cwd is not null && (!Path.IsPathFullyQualified(launch.Cwd) || !Directory.Exists(launch.Cwd)))
+        {
+            return Invalid("工作目录必须是已存在的绝对路径。");
+        }
+
+        var normalized = launch with { Command = launch.Command.Trim() };
+        try
+        {
+            var stored = new StoredStdioPolicy(normalized.Command, _localHost.Protect(connection.PluginId, normalized));
+            connection.SourceUrl = $"stdio://local/{connection.PluginId}";
+            connection.EndpointPolicyJson = JsonSerializer.Serialize(stored, Json.StoredStdioPolicy);
+            connection.IsEncryptedTransport = false;
+            return null;
+        }
+        catch (Exception ex) when (ex is System.Security.Cryptography.CryptographicException or IOException or UnauthorizedAccessException)
+        {
+            return BusinessServiceResult<BusinessPluginDto>.Fail(503, BusinessSkillErrorCodes.ConnectionUnavailable,
+                "无法安全保存本机启动配置，请检查本地凭证目录权限。");
+        }
+    }
+
     private static EndpointPolicyDto NormalizePolicy(EndpointPolicyDto? incoming, Uri sourceUri)
     {
         var origin = string.IsNullOrWhiteSpace(incoming?.AllowedOrigin)
@@ -1044,7 +1125,8 @@ public sealed class BusinessPluginControlService : IBusinessPluginControlService
                 Id = conn.Id,
                 SourceUrl = conn.SourceUrl,
                 Environment = conn.Environment,
-                EndpointPolicy = DeserializePolicy(conn.EndpointPolicyJson, conn.SourceUrl),
+                StdioCommand = conn.IsLocalStdio() ? StoredStdioPolicy.Read(conn).Command : null,
+                EndpointPolicy = conn.IsLocalStdio() ? new() : DeserializePolicy(conn.EndpointPolicyJson, conn.SourceUrl),
                 DocumentCredential = docCred,
                 ExecutionCredential = execCred,
                 Revision = conn.Revision,

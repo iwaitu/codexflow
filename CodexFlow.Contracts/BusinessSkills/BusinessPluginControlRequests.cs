@@ -4,18 +4,28 @@
 
 namespace CodexFlow.Contracts.BusinessSkills;
 
+/// <summary>Write-only local launch settings. Trust must be granted separately from imported JSON.</summary>
+public sealed record McpStdioLaunch(
+    string Command,
+    string[]? Args = null,
+    Dictionary<string, string>? Env = null,
+    string? Cwd = null,
+    bool Trusted = false);
+
 public sealed record CreateBusinessPluginRequest(
     string Name,
     BusinessPluginSourceType SourceType,
-    string SourceUrl,
+    string? SourceUrl,
     string Environment,
-    EndpointPolicyDto EndpointPolicy);
+    EndpointPolicyDto? EndpointPolicy,
+    McpStdioLaunch? Stdio = null);
 
 public sealed record UpdatePluginConnectionRequest(
     int ExpectedRevision,
-    string SourceUrl,
+    string? SourceUrl,
     string Environment,
-    EndpointPolicyDto EndpointPolicy);
+    EndpointPolicyDto? EndpointPolicy,
+    McpStdioLaunch? Stdio = null);
 
 public sealed record SetPluginCredentialRequest(
     BusinessAuthKind AuthKind,

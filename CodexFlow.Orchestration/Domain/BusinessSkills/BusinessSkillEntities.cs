@@ -20,6 +20,8 @@ public class BusinessPluginEntity
 
 public class PluginConnectionEntity
 {
+    public bool IsLocalStdio() => SourceUrl == $"stdio://local/{PluginId}";
+
     public string Id { get; set; } = string.Empty;
     public string PluginId { get; set; } = string.Empty;
     public string SourceUrl { get; set; } = string.Empty;

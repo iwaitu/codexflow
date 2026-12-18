@@ -165,7 +165,8 @@ await import(${JSON.stringify(pathToFileURL(main).href)});
     });
 
     await test.step('Fill the sidebar and reflow the managed page when the sidebar resizes', async () => {
-      await page.getByTestId('daily-assistant-shortcut').click();
+      await page.getByTestId('composer-work-mode-badge').click();
+      await page.getByRole('menuitem', { name: /切换到「日常助手」/ }).click();
       await expect(page.getByTestId('composer-work-mode-badge')).toHaveText('日常模式');
       await page.getByRole('button', { name: '打开右侧栏' }).click();
       const sidebar = page.getByTestId('workspace-inspector');
