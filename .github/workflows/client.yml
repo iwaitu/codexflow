@@ -216,6 +216,12 @@ jobs:
                         -p:TreatWarningsAsErrors=true -p:ILLinkTreatWarningsAsErrors=true -warnaserror)
               ;;
           esac
+          if [ "${{ matrix.rid }}" = "osx-arm64" ]; then
+            # The SDK runs dsymutil even with DebugSymbols=false. Apple's static crypto
+            # library references build-machine Clang modules unavailable on the runner.
+            # Skip the unused dSYM and perform the SDK's strip step explicitly below.
+            aot_args+=(-p:StripSymbols=false)
+          fi
           dotnet publish CodexFlow.Local/CodexFlow.Local.csproj \
             -c Release \
             -r "${{ matrix.rid }}" \
@@ -227,6 +233,9 @@ jobs:
             -p:DebugSymbols=false \
             -p:Version="${{ steps.ver.outputs.version }}" \
             -o clients/desktop/resources/backend
+          if [ "${{ matrix.rid }}" = "osx-arm64" ]; then
+            strip -no_code_signature_warning -x clients/desktop/resources/backend/CodexFlow.Local
+          fi
 
       - name: Install desktop dependencies
         shell: bash
