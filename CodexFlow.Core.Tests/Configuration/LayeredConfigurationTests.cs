@@ -60,6 +60,46 @@ public sealed class LayeredConfigurationTests : IDisposable
     }
 
     [Fact]
+    public void Yaml_SharedAliases_AreExpandedForEachKey()
+    {
+        WriteProject("""
+            Project:
+              Build: &commands [dotnet build, dotnet test]
+              Verify: *commands
+            """);
+
+        var config = Build(trust: true);
+
+        Assert.Equal("dotnet build", config["Project:Build:0"]);
+        Assert.Equal("dotnet test", config["Project:Verify:1"]);
+    }
+
+    [Theory]
+    [InlineData("Project: &project { Nested: *project }")]
+    [InlineData("Project: &commands [*commands]")]
+    [InlineData("Project: { [one, two]: value }")]
+    public void Yaml_InvalidConfiguration_IsRejectedOnlyWhenTrusted(string yaml)
+    {
+        WriteProject(yaml);
+
+        Assert.False(Build(trust: false).GetSection("Project").Exists());
+        var error = Assert.Throws<InvalidDataException>(() => Build(trust: true));
+        Assert.IsType<FormatException>(error.InnerException);
+    }
+
+    [Fact]
+    public void Yaml_AliasExpansion_RespectsTheParserDepthLimit()
+    {
+        // The file itself is shallow. Each successive alias adds one level to the expanded path.
+        var depth = new YamlDotNet.RepresentationModel.YamlStream().MaxDepth;
+        var lines = Enumerable.Range(1, depth).Select(i => $"  Key{i}: &a{i} [*a{i - 1}]");
+        WriteProject("Project:\n  Key0: &a0 value\n" + string.Join('\n', lines));
+
+        var error = Assert.Throws<InvalidDataException>(() => Build(trust: true));
+        Assert.IsType<FormatException>(error.InnerException);
+    }
+
+    [Fact]
     public void Precedence_Global_ThenProject_ThenLocal_ThenEnvironment()
     {
         WriteGlobal("""{ "VllmAgent": { "Model": "from-global", "ApiUrl": "http://global/v1/{1}" }, "Project": { "Language": "global-lang" } }""");

@@ -38,7 +38,7 @@ public sealed class YamlConfigurationProvider(YamlConfigurationSource source) : 
 
         if (yaml.Documents.Count > 0 && yaml.Documents[0].RootNode is YamlMappingNode root)
         {
-            Flatten(root, prefix: null, data);
+            Flatten(root, prefix: null, data, new HashSet<YamlNode>(ReferenceEqualityComparer.Instance), yaml.MaxDepth);
         }
 
         var allowed = source.AllowedSections;
@@ -54,15 +54,28 @@ public sealed class YamlConfigurationProvider(YamlConfigurationSource source) : 
         return index < 0 ? key : key[..index];
     }
 
-    private static void Flatten(YamlNode node, string? prefix, Dictionary<string, string?> data)
+    private static void Flatten(
+        YamlNode node, string? prefix, Dictionary<string, string?> data, HashSet<YamlNode> ancestors, int maxDepth)
     {
+        // Aliases can point back to a parent or extend a path beyond the parser's nesting limit.
+        // Track only the active path so sibling keys can still share an anchor.
+        if (ancestors.Count >= maxDepth || !ancestors.Add(node))
+        {
+            throw new FormatException("YAML configuration contains a recursive alias or exceeds the maximum depth.");
+        }
+
         switch (node)
         {
             case YamlMappingNode mapping:
                 foreach (var (keyNode, valueNode) in mapping.Children)
                 {
-                    var key = ((YamlScalarNode)keyNode).Value ?? string.Empty;
-                    Flatten(valueNode, prefix is null ? key : ConfigurationPath.Combine(prefix, key), data);
+                    if (keyNode is not YamlScalarNode scalarKey)
+                    {
+                        throw new FormatException("YAML configuration keys must be scalars.");
+                    }
+
+                    var key = scalarKey.Value ?? string.Empty;
+                    Flatten(valueNode, prefix is null ? key : ConfigurationPath.Combine(prefix, key), data, ancestors, maxDepth);
                 }
                 break;
 
@@ -70,7 +83,7 @@ public sealed class YamlConfigurationProvider(YamlConfigurationSource source) : 
                 for (var i = 0; i < sequence.Children.Count; i++)
                 {
                     var index = i.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                    Flatten(sequence.Children[i], prefix is null ? index : ConfigurationPath.Combine(prefix, index), data);
+                    Flatten(sequence.Children[i], prefix is null ? index : ConfigurationPath.Combine(prefix, index), data, ancestors, maxDepth);
                 }
                 break;
 
@@ -81,5 +94,7 @@ public sealed class YamlConfigurationProvider(YamlConfigurationSource source) : 
                     : scalar.Value;
                 break;
         }
+
+        ancestors.Remove(node);
     }
 }
