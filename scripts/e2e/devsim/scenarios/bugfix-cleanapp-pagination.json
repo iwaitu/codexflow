@@ -1,0 +1,35 @@
+{
+  "name": "bugfix-cleanapp-pagination",
+  "description": "Analyse the soft-delete pagination defect, request and approve a scoped plan, and verify the Forge artifact.",
+  "repo": "https://github.com/iwaitu/cleanapp-bug.git",
+  "steps": [
+    {
+      "name": "clone",
+      "say": "请克隆并打开这个仓库：{repo}",
+      "repo": true,
+      "expect": {"reply_not_empty": true, "jobs": {"none": true}}
+    },
+    {
+      "name": "analyse first",
+      "say": "请只分析文件列表的总数和分页在有软删除记录时是否一致。请结合代码指出根因与影响，先保持只读。",
+      "expect": {"reply_contains_any": ["修复计划"], "jobs": {"none": true}}
+    },
+    {
+      "name": "plan",
+      "say": "请生成修复计划，先等待我批准。修复范围限定为 FileService 的列表查询和 FileServiceTests 的回归测试，覆盖软删除记录既不计入总数也不占分页位置。",
+      "expect": {"tools_include": ["create_session_plan"], "tasklist_min": 1, "jobs": {"none": true}}
+    },
+    {
+      "name": "approve and execute",
+      "say": "批准并开始执行计划。",
+      "approve_plan": true,
+      "wait_jobs": {"timeout_min": 30},
+      "expect": {"jobs": {"completed_min": 1, "failed_max": 0}}
+    },
+    {
+      "name": "verify",
+      "verify": {"timeout_min": 20},
+      "expect": {"verify": {"build_passed": true, "tests_passed": true, "audit_state_in": ["Pass", "NeedsReview"], "max_finding_severity": "Moderate"}}
+    }
+  ]
+}
